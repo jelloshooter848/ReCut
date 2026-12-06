@@ -3,6 +3,7 @@
  * client-side pre-flight checklist. No DOM, no zustand — unit-tested in tests/unit/exportSettings.test.ts.
  */
 import type { Clip, ExportPreset, ExportSettings, ID, MediaItem, Rational, Sequence, SequenceSubtitleTrack } from '@shared/model';
+import type { ExportFreeSpaceInfo } from '@shared/ipc';
 import { EXPORT_PRESETS } from '@shared/model';
 import { FPS_PRESETS, fpsEquals, fpsLabel, fpsValue, framesToSeconds, isValidFps } from '@shared/time';
 import { allTracks, clipEnd, resolveSubtitleCues, sequenceDuration } from '@shared/timeline';
@@ -487,6 +488,33 @@ function outerTargets(played: Sequence, items: ChecklistItem[]): ChecklistItem[]
 export const LARGE_EXPORT_BYTES = 100e9;
 /** A plain WAV header cannot describe more than 4 GiB: larger files are written as RF64. */
 export const WAV_LIMIT_BYTES = 2 ** 32;
+/** Headroom margin added to estimated export size when checking drive free space (#186). */
+export const EXPORT_SPACE_MARGIN_BYTES = 64 * 1024 * 1024;
+/** Minimum free space recommended on a separate temp drive for filter scripts / metadata (#186). */
+export const EXPORT_TEMP_MIN_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Check whether the output drive (and separate temp drive, if any) has enough free space for the
+ * estimated export size (#186). Applies to every container (MP4, MKV, MOV, WAV, FLAC).
+ */
+export function freeSpaceChecks(estimatedBytes: number, space: ExportFreeSpaceInfo | null): ChecklistItem[] {
+  if (!space || !(estimatedBytes > 0)) return [];
+  const items: ChecklistItem[] = [];
+  const needed = Math.ceil(estimatedBytes * 1.15) + EXPORT_SPACE_MARGIN_BYTES;
+  if (space.outputFreeBytes !== null && space.outputFreeBytes < needed) {
+    items.push({
+      level: 'warning',
+      text: `Low disk space on the output drive: ${formatBytes(space.outputFreeBytes)} free, export estimated at about ${formatBytes(estimatedBytes)}. Free up space or choose another folder.`,
+    });
+  }
+  if (!space.sameVolume && space.tempFreeBytes !== null && space.tempFreeBytes < EXPORT_TEMP_MIN_BYTES) {
+    items.push({
+      level: 'warning',
+      text: `Low disk space in the system temp folder (${formatBytes(space.tempFreeBytes)} free). Free up space on the system drive before exporting.`,
+    });
+  }
+  return items;
+}
 
 /**
  * Checks that depend on the chosen format: audio-only exports with nothing to write, the file list of a per-track

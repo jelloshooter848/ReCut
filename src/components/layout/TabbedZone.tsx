@@ -6,6 +6,8 @@ import { useLayoutStore } from './layoutStore';
 import { openContextMenu, type MenuItem } from '@/components/ui/ContextMenu';
 import { getShortcutLabel } from '@/keyboard/shortcuts';
 import { COMMAND_IDS } from '@/keyboard/commandIds';
+import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { useStore } from '@/state/store';
 
 export const PANEL_DND_TYPE = 'application/x-recut-panel';
 
@@ -23,6 +25,7 @@ export function TabbedZone({ zoneId }: TabbedZoneProps) {
   const focused = useLayoutStore((s) => s.focusedZone === zoneId);
   const maximized = useLayoutStore((s) => s.maximized === zoneId);
   const { setActive, movePanel, toggleMaximize, setFocusedZone } = useLayoutStore.getState();
+  const projectId = useStore((s) => s.project.id);
   const allPanels = usePanels();
 
   const visible = panelIds.filter((id) => !!getPanel(id));
@@ -145,7 +148,9 @@ export function TabbedZone({ zoneId }: TabbedZoneProps) {
           if (!isActive && !def.keepAlive) return null;
           return (
             <div key={id} className="zone-panel" role="tabpanel" hidden={!isActive} style={isActive ? undefined : { display: 'none' }}>
-              <Comp panelId={id} zoneId={zoneId} active={isActive} focused={focused && isActive} />
+              <ErrorBoundary scope="panel" label={def.title} resetKey={projectId}>
+                <Comp panelId={id} zoneId={zoneId} active={isActive} focused={focused && isActive} />
+              </ErrorBoundary>
             </div>
           );
         })}

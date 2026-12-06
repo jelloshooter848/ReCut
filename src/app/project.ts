@@ -18,6 +18,13 @@ import { registerCommand } from '@/keyboard/shortcuts';
 import { toast } from '@/components/ui/toastStore';
 import { confirm, confirmInApp, type ConfirmOptions } from './dialogs/ConfirmDialog';
 import { createAutosaveGate } from './autosaveGate';
+import {
+  HEALTHY_AUTOSAVE, canRetryAutosave, onAutosaveFailure, onAutosaveSuccess, type AutosaveHealthState,
+} from './autosaveHealth';
+import { openBackupDialog } from './dialogs/OpenBackupDialog';
+import {
+  INITIAL_PROJECT_SESSION, nextProjectSession, type ProjectSessionState, type ReplaceCause,
+} from './projectSession';
 import { PRODUCT_NAME, PROJECT_EXTENSION, projectFileFilters, projectSaveFilters } from '@shared/productIdentity';
 
 /** Open filter: every project extension that opens (productIdentity PROJECT_EXTENSIONS), the primary first. */
@@ -118,10 +125,35 @@ export async function confirmDiscardIfDirty(): Promise<boolean> {
   return i === 1;
 }
 
+// ------------------------------------------------------------------
+// Project session state (#179 section 1)
+// ------------------------------------------------------------------
+
+let session: ProjectSessionState = INITIAL_PROJECT_SESSION;
+
+/** Run an exclusive project replacement (new / open / recover), preventing overlapping loads. */
+async function runExclusiveReplace(cause: ReplaceCause, fn: () => Promise<boolean>, path?: string): Promise<boolean> {
+  if (session.kind === 'replacing') {
+    toast('info', 'Another project operation is already in progress');
+    return false;
+  }
+  const prev = session;
+  const step = nextProjectSession(session, { type: 'requestReplace', cause, path });
+  session = step.state;
+  try {
+    return await fn();
+  } finally {
+    const done = nextProjectSession(session, { type: 'replaceFinished' });
+    session = prev.kind === 'starting' ? prev : done.state;
+  }
+}
+
 export async function requestNewProject(): Promise<boolean> {
-  if (!(await confirmDiscardIfDirty())) return false;
-  useStore.getState().newProject();
-  return true;
+  return runExclusiveReplace('new', async () => {
+    if (!(await confirmDiscardIfDirty())) return false;
+    useStore.getState().newProject();
+    return true;
+  });
 }
 
 /** After a project was loaded: check media files exist; prompt relink when some are missing. */
@@ -142,21 +174,29 @@ export async function checkMissingMedia(): Promise<string[]> {
 export async function requestOpenProject(path?: string): Promise<boolean> {
   const api = recutApi();
   if (!api) { toast('warn', 'Opening projects requires the desktop app'); return false; }
-  if (!(await confirmDiscardIfDirty())) return false;
-  try {
-    let target = path;
-    if (!target) {
-      const picked = await api.openFiles({ title: 'Open Project', filters: PROJECT_FILTERS, multi: false });
-      target = picked[0];
-    }
-    if (!target) return false;
-    // Same load + backup / repair warnings as actions.openProject; warnings use the shell toasts here.
-    const res = await openProject(target, { notify: (kind, text, ms) => { toast(kind, text, ms); } });
-    if (!res.ok) { toast('error', res.error); return false; }
-    if (!res.warned) toast('ok', `Opened ${res.project.name}`);
-    void checkMissingMedia();
-    return true;
-  } catch (e) { toast('error', `Open failed: ${errText(e)}`); return false; }
+  return runExclusiveReplace('open', async () => {
+    if (!(await confirmDiscardIfDirty())) return false;
+    const revAtPrompt = useStore.getState().revision;
+    try {
+      let target = path;
+      if (!target) {
+        const picked = await api.openFiles({ title: 'Open Project', filters: PROJECT_FILTERS, multi: false });
+        target = picked[0];
+      }
+      if (!target) return false;
+      // Re-check if the user edited the project while the file dialog was open (#179 section 1).
+      const beforeLoad = useStore.getState();
+      if (beforeLoad.revision !== revAtPrompt && beforeLoad.dirty && worthSaving()) {
+        if (!(await confirmDiscardIfDirty())) return false;
+      }
+      // Same load + backup / repair warnings as actions.openProject; warnings use the shell toasts here.
+      const res = await openProject(target, { notify: (kind, text, ms) => { toast(kind, text, ms); } });
+      if (!res.ok) { toast('error', res.error); return false; }
+      if (!res.warned) toast('ok', `Opened ${res.project.name}`);
+      void checkMissingMedia();
+      return true;
+    } catch (e) { toast('error', `Open failed: ${errText(e)}`); return false; }
+  }, path);
 }
 
 // ------------------------------------------------------------------
@@ -178,6 +218,7 @@ function syncTitle(): void {
 
 let autosaveInFlight = false;
 let lastAutosaveAt = 0;
+let autosaveHealth: AutosaveHealthState = HEALTHY_AUTOSAVE;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let intervalTimer: ReturnType<typeof setInterval> | null = null;
 let idleHandle: number | null = null;
@@ -226,15 +267,35 @@ async function runAutosave(force = false): Promise<void> {
   if (autosaveInFlight) return;
   const st = useStore.getState();
   if (!st.dirty || st.transaction) return;
+  if (!force && !canRetryAutosave(autosaveHealth, Date.now())) return;
   // Never autosave while playing: serialising + cloning a big project stalls playback (P-06).
   if (!force && st.playback.playing) { deferredWhilePlaying = true; return; }
   autosaveInFlight = true;
-  try { await autosaveProject(); lastAutosaveAt = Date.now(); }
-  catch (e) { console.warn('[autosave] failed', e); }
-  finally { autosaveInFlight = false; }
+  try {
+    await autosaveProject();
+    lastAutosaveAt = Date.now();
+    const okStep = onAutosaveSuccess(autosaveHealth);
+    autosaveHealth = okStep.state;
+    if (okStep.recovered) {
+      toast('ok', 'Autosave resumed');
+      void recutApi()?.logWrite?.('info', 'autosave', 'Autosave recovered after earlier failure').catch(() => {});
+    }
+  } catch (e) {
+    const msg = errText(e);
+    console.warn('[autosave] failed', e);
+    const failStep = onAutosaveFailure(autosaveHealth, msg, Date.now());
+    autosaveHealth = failStep.state;
+    void recutApi()?.logWrite?.('warn', 'autosave', `Autosave failed (attempt ${failStep.state.consecutiveFailures}): ${msg}`).catch(() => {});
+    if (failStep.shouldWarn) {
+      toast('warn', `Autosave failed: ${msg}. Save your project manually with File › Save.`, 10000);
+    }
+  } finally {
+    autosaveInFlight = false;
+  }
 }
 
 function scheduleDebouncedAutosave(): void {
+  if (!canRetryAutosave(autosaveHealth, Date.now())) return;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => { debounceTimer = null; whenIdle(() => { void runAutosave(); }); }, AUTOSAVE_DEBOUNCE_MS);
 }
@@ -243,8 +304,14 @@ function autosaveTick(): void {
   const st = useStore.getState();
   if (!st.dirty) return;
   if (st.playback.playing) { deferredWhilePlaying = true; return; }
+  const now = Date.now();
+  if (!canRetryAutosave(autosaveHealth, now)) return;
+  if (autosaveHealth.consecutiveFailures > 0) {
+    whenIdle(() => { void runAutosave(); });
+    return;
+  }
   const sec = st.project.settings.autosaveIntervalSec > 0 ? st.project.settings.autosaveIntervalSec : DEFAULT_AUTOSAVE_INTERVAL_SEC;
-  if (Date.now() - lastAutosaveAt >= sec * 1000) whenIdle(() => { void runAutosave(); });
+  if (now - lastAutosaveAt >= sec * 1000) whenIdle(() => { void runAutosave(); });
 }
 
 /** Force an autosave now (tests / before risky operations). */
@@ -349,7 +416,8 @@ export function initProjectLifecycle(): () => void {
     if (s.dirty && !s.transaction && (key !== prevCommitKey || !prev.dirty)) scheduleDebouncedAutosave();
     prevCommitKey = key;
     if (!s.dirty && debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
-    if (!s.dirty) { cancelIdle(); deferredWhilePlaying = false; }
+    if (!s.dirty) { cancelIdle(); deferredWhilePlaying = false; autosaveHealth = HEALTHY_AUTOSAVE; }
+    if (s.loadedRevision !== prev.loadedRevision) autosaveHealth = HEALTHY_AUTOSAVE;
     // Playback stopped with an autosave pending: save once things settle.
     if (prev.playback.playing && !s.playback.playing && deferredWhilePlaying && s.dirty) { deferredWhilePlaying = false; scheduleDebouncedAutosave(); }
   }));
@@ -368,20 +436,58 @@ export function initProjectLifecycle(): () => void {
   // time and a pause of the user's work like every other autosave, instead of writing directly.
   disposers.push(setAutosaveRequester(() => whenIdle(() => { void runAutosave(); })));
 
-  // (b) OS / recent-menu open requests
-  setOpenProjectPathHandler((path) => { void requestOpenProject(path); });
+  // (b) OS / recent-menu open requests: wait while startup recovery runs (#179 section 1).
+  session = INITIAL_PROJECT_SESSION;
+  setOpenProjectPathHandler((path) => {
+    const step = nextProjectSession(session, { type: 'osOpen', path });
+    session = step.state;
+    for (const eff of step.effects) {
+      if (eff.kind === 'openPath') void requestOpenProject(eff.path);
+    }
+  });
 
   // (d) quit
   setBeforeQuitHandler(handleBeforeQuit);
 
-  // (h) clear recent
+  // (h) clear recent, backups (#189), and diagnostics/logs (#183)
   disposers.push(registerCommand({
     id: 'file.clearRecent', title: 'Clear Recent Projects', category: 'File',
     run: () => { recutApi()?.setPrefs({ recentProjects: [] }).then(() => toast('info', 'Recent projects cleared')).catch(() => { /* ignore */ }); },
   }));
+  disposers.push(registerCommand({
+    id: 'file.openBackup', title: 'Open Backup…', category: 'File',
+    run: () => { openBackupDialog(); },
+  }));
+  disposers.push(registerCommand({
+    id: 'help.showLogs', title: 'Show Logs', category: 'Help',
+    run: () => {
+      const api = recutApi();
+      if (!api?.showLogs) { toast('warn', 'Logs are only available in the desktop app'); return; }
+      void api.showLogs().catch((e) => toast('error', `Could not open logs: ${errText(e)}`));
+    },
+  }));
+  disposers.push(registerCommand({
+    id: 'help.copyDiagnostics', title: 'Copy Diagnostics', category: 'Help',
+    run: () => {
+      const api = recutApi();
+      if (!api?.getDiagnostics) { toast('warn', 'Diagnostics require the desktop app'); return; }
+      void api.getDiagnostics()
+        .then(async (text) => {
+          await navigator.clipboard.writeText(text);
+          toast('ok', 'Diagnostics copied to clipboard');
+        })
+        .catch((e) => toast('error', `Could not copy diagnostics: ${errText(e)}`));
+    },
+  }));
 
-  // (a) recovery
-  void checkStartupRecovery();
+  // (a) recovery: finish before replaying any OS open request queued during startup.
+  void checkStartupRecovery().finally(() => {
+    const step = nextProjectSession(session, { type: 'startupDone' });
+    session = step.state;
+    for (const eff of step.effects) {
+      if (eff.kind === 'openPath') void requestOpenProject(eff.path);
+    }
+  });
 
   return disposeProjectLifecycle;
 }
@@ -392,5 +498,7 @@ export function disposeProjectLifecycle(): void {
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   cancelIdle();
   deferredWhilePlaying = false;
+  autosaveHealth = HEALTHY_AUTOSAVE;
+  session = INITIAL_PROJECT_SESSION;
   initialized = false;
 }

@@ -8,6 +8,7 @@ import type { OcrRequest } from '../shared/ocr';
 import type { TranscribeRequest } from '../shared/whisper';
 import type { UpdateCheckSetting, UpdateStatus } from '../shared/update';
 import type { CollectRequest } from '../shared/collect';
+import type { LoudnessMeasureRequest } from '../shared/loudness';
 import { IPC, pathToMediaUrl } from '../shared/ipc';
 import { SAVE_STREAM_IPC, type ProjectAutosaveStreamApi, type ProjectSaveStreamApi } from '../shared/projectWire';
 import type {
@@ -66,6 +67,11 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   checkRecovery: () => ipcRenderer.invoke(IPC.projectCheckRecovery),
   discardRecovery: (autosavePath: string) => ipcRenderer.invoke(IPC.projectDiscardRecovery, autosavePath),
   recentProjects: () => ipcRenderer.invoke(IPC.projectRecent),
+  listProjectBackups: (projectId?: string) => ipcRenderer.invoke(IPC.projectListBackups, projectId),
+  loadProjectBackup: (backupPath: string) => ipcRenderer.invoke(IPC.projectLoadBackup, backupPath),
+  logWrite: (level: 'info' | 'warn' | 'error', source: string, message: string) => ipcRenderer.invoke(IPC.logWrite, level, source, message),
+  showLogs: () => ipcRenderer.invoke(IPC.logShow),
+  getDiagnostics: () => ipcRenderer.invoke(IPC.logDiagnostics),
 
   getPrefs: () => ipcRenderer.invoke(IPC.prefsGet),
   setPrefs: (patch: Partial<AppPreferences>) => ipcRenderer.invoke(IPC.prefsSet, patch),
@@ -88,6 +94,7 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   startSceneDetect: (req: SceneDetectRequest) => ipcRenderer.invoke(IPC.mediaSceneDetectStart, req),
   startSuggestScenes: (req: SuggestScenesRequest) => ipcRenderer.invoke(IPC.mediaSuggestScenesStart, req),
   extractSubtitles: (path: string, streamIndex: number) => ipcRenderer.invoke(IPC.mediaExtractSubtitles, path, streamIndex),
+  measureLoudness: (req: LoudnessMeasureRequest) => ipcRenderer.invoke(IPC.mediaMeasureLoudness, req),
   mediaUrl: (path: string) => pathToMediaUrl(path),
 
   startOcr: (req: OcrRequest) => ipcRenderer.invoke(IPC.ocrStart, req),
@@ -103,12 +110,18 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   whisperInstallModelFromFile: (id: string, path: string) => ipcRenderer.invoke(IPC.whisperInstallModelFromFile, id, path),
 
   listJobs: () => ipcRenderer.invoke(IPC.jobsList),
+  getJobResult: (id: ID) => ipcRenderer.invoke(IPC.jobsGetResult, id),
   cancelJob: (id: ID) => ipcRenderer.invoke(IPC.jobsCancel, id),
   clearJobs: () => ipcRenderer.invoke(IPC.jobsClear),
+
+  cacheStats: () => ipcRenderer.invoke(IPC.cacheStats),
+  clearCache: () => ipcRenderer.invoke(IPC.cacheClear),
+  setCacheDir: (dir: string) => ipcRenderer.invoke(IPC.cacheSetDir, dir),
 
   startExport: (req: ExportRequest) => ipcRenderer.invoke(IPC.exportStart, req),
   cancelExport: (jobId: ID) => ipcRenderer.invoke(IPC.exportCancel, jobId),
   previewExportCommand: (req: ExportRequest) => ipcRenderer.invoke(IPC.exportPreviewCommand, req),
+  exportFreeSpace: (outputDir: string) => ipcRenderer.invoke(IPC.exportFreeSpace, outputDir),
   collectPreflight: (req: CollectRequest) => ipcRenderer.invoke(IPC.collectPreflight, req),
   startCollect: (req: CollectRequest) => ipcRenderer.invoke(IPC.collectStart, req),
 

@@ -66,7 +66,7 @@ export function ProxiesTab() {
   const ready = media.filter((m) => m.proxy.status === 'ready').length;
 
   const cancelAll = () => {
-    for (const j of useJobsStore.getState().jobs) if (j.kind === 'proxy' && isActiveJob(j)) api?.cancelJob(j.id);
+    for (const j of useJobsStore.getState().jobs) if (j.kind === 'proxy' && isActiveJob(j)) void api?.cancelJob(j.id).catch(() => {});
     // Media left 'queued' without a job (start failed before the queue accepted it) are reset.
     const st = useStore.getState();
     const jobMedia = new Set(useJobsStore.getState().jobs.filter((j) => j.kind === 'proxy' && isActiveJob(j)).map((j) => j.mediaId));
@@ -139,7 +139,7 @@ const ProxyRow = memo(function ProxyRow({ media: m, selected }: { media: MediaIt
   else statusNode = <span className={`badge ${flagged ? 'warn' : 'dim'}`}>{flagged ? 'needed' : 'none'}</span>;
 
   const cancel = () => {
-    if (job) api?.cancelJob(job.id);
+    if (job) void api?.cancelJob(job.id).catch(() => {});
     else setProxy(m.id, { status: 'none' });
   };
   const remove = () => {

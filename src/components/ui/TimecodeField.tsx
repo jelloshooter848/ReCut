@@ -24,6 +24,8 @@ export interface TimecodeFieldProps {
   dropIndicator?: boolean;
   /** Dim style for durations/secondary values. */
   tone?: 'playhead' | 'default';
+  /** Accessible label for screen readers (falls back to title or "Timecode"). */
+  ariaLabel?: string;
 }
 
 export { expandTimecodeDigits };
@@ -49,36 +51,60 @@ export function timecodeFieldText(value: number, fps: Rational, dropIndicator = 
  * "01:00:00:00", "1:00", "1512" = 15 s 12 f, "+24", "-12"), drag to scrub. Typed text is read in the format the
  * field displays: on a drop-frame field "1:00:00:00" / "1000000" mean the label 01:00:00;00 (see parseTimecodeEntry).
  */
-export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity, max = Infinity, disabled, scrub = true, pxPerFrame = 3, className = '', title, dropIndicator = true, tone = 'playhead' }: TimecodeFieldProps) {
+export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity, max = Infinity, disabled, scrub = true, pxPerFrame = 3, className = '', title, dropIndicator = true, tone = 'playhead', ariaLabel }: TimecodeFieldProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState('');
   const [invalid, setInvalid] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const closingOutcome = useRef<'commit' | 'cancel' | null>(null);
   const drag = useRef<{ startX: number; startValue: number; moved: boolean; pointerId: number } | null>(null);
 
-  useEffect(() => { if (editing) { inputRef.current?.focus(); inputRef.current?.select(); } }, [editing]);
+  useEffect(() => { if (editing) { closingOutcome.current = null; inputRef.current?.focus(); inputRef.current?.select(); } }, [editing]);
+  useEffect(() => () => { drag.current = null; }, []);
 
-  const startEdit = () => { if (disabled) return; setText(timecodeFieldText(value, fps, dropIndicator)); setInvalid(false); setEditing(true); };
-  const commit = () => {
-    const parsed = parseTimecodeEntry(text, fps, value, dropIndicator);
-    if (parsed === null) { setInvalid(true); return; }
-    const v = Math.round(clamp(parsed, min, max));
-    setEditing(false); onChange(v); onCommit?.(v);
+  const startEdit = () => { if (disabled) return; closingOutcome.current = null; setText(timecodeFieldText(value, fps, dropIndicator)); setInvalid(false); setEditing(true); };
+  const cancelEdit = () => {
+    closingOutcome.current = 'cancel';
+    setInvalid(false);
+    setEditing(false);
   };
+  const tryCommit = (rawText: string): boolean => {
+    const parsed = parseTimecodeEntry(rawText, fps, value, dropIndicator);
+    if (parsed === null) { setInvalid(true); return false; }
+    const v = Math.round(clamp(parsed, min, max));
+    closingOutcome.current = 'commit';
+    setInvalid(false);
+    setEditing(false);
+    onChange(v);
+    onCommit?.(v);
+    return true;
+  };
+  const abortDrag = () => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    if (d.moved && d.startValue !== value) onChange(d.startValue);
+  };
+  const formatted = timecodeFieldText(value, fps, dropIndicator);
+  const accessibleName = ariaLabel ?? title ?? 'Timecode';
 
   return (
     <div
       className={['numfield', 'tcfield', 'mono', tone === 'default' ? 'text-dim' : '', editing ? 'editing' : '', invalid ? 'invalid' : '', className].filter(Boolean).join(' ')}
       style={{ ...(disabled ? { opacity: 0.45 } : null), ...(scrub ? null : { cursor: 'text' }), ...(tone === 'default' ? { color: 'var(--text)' } : null) }}
       title={title} tabIndex={disabled ? -1 : 0}
+      role="spinbutton" aria-label={accessibleName} aria-valuenow={value} aria-valuetext={formatted}
+      aria-valuemin={Number.isFinite(min) ? min : undefined} aria-valuemax={Number.isFinite(max) ? max : undefined}
+      aria-disabled={disabled || undefined}
       onPointerDown={(e) => {
         if (disabled || editing || e.button !== 0) return;
         e.preventDefault();
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
         drag.current = { startX: e.clientX, startValue: value, moved: false, pointerId: e.pointerId };
       }}
       onPointerMove={(e) => {
         const d = drag.current; if (!d || !scrub) return;
+        if (e.buttons === 0) { abortDrag(); return; }
         const dx = e.clientX - d.startX;
         if (!d.moved && Math.abs(dx) < 3) return;
         d.moved = true;
@@ -89,23 +115,50 @@ export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity,
       onPointerUp={(e) => {
         const d = drag.current; if (!d) return;
         drag.current = null;
-        (e.currentTarget as HTMLElement).releasePointerCapture(d.pointerId);
+        try { (e.currentTarget as HTMLElement).releasePointerCapture(d.pointerId); } catch { /* ignore */ }
         if (d.moved) onCommit?.(value); else startEdit();
       }}
+      onPointerCancel={abortDrag}
+      onLostPointerCapture={abortDrag}
       onKeyDown={(e) => {
         if (editing) {
-          if (e.key === 'Enter') commit(); // no preventDefault: a surrounding Dialog may run its primary action
-          else if (e.key === 'Escape') { e.preventDefault(); setEditing(false); }
+          if (e.key === 'Enter') {
+            // Invalid Enter prevents default so a surrounding Dialog does not submit and close (#179 section 9).
+            if (!tryCommit(text)) e.preventDefault();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelEdit();
+          }
           e.stopPropagation();
           return;
         }
-        if (e.key === 'Enter') { e.preventDefault(); startEdit(); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startEdit(); }
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const step = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+          const v = Math.round(clamp(value + step, min, max));
+          if (v !== value) { onChange(v); onCommit?.(v); }
+        }
       }}
     >
       {editing ? (
-        <input ref={inputRef} className="mono" value={text} onChange={(e) => { setText(e.target.value); setInvalid(false); }} onBlur={() => { if (editing) commit(); if (invalid) setEditing(false); }} spellCheck={false} />
+        <input
+          ref={inputRef} className="mono" aria-label={accessibleName} data-dialog-escape="local" value={text}
+          onChange={(e) => { setText(e.target.value); setInvalid(false); }}
+          onBlur={(e) => {
+            const outcome = closingOutcome.current;
+            closingOutcome.current = null;
+            if (outcome !== null) return;
+            if (!tryCommit(e.currentTarget.value)) {
+              // Blur on invalid text cancels back to display instead of stranding unfocused edit mode.
+              setInvalid(false);
+              setEditing(false);
+            }
+          }}
+          spellCheck={false}
+        />
       ) : (
-        <span>{timecodeFieldText(value, fps, dropIndicator)}</span>
+        <span>{formatted}</span>
       )}
     </div>
   );

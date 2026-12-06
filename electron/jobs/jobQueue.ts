@@ -21,7 +21,9 @@ export interface JobRunContext {
   setProgress(progress: number, message?: string): void;
   /** Register a callback invoked when the job is canceled while running. */
   onCancel(fn: () => void): void;
-  /** True once cancel() has been requested. */
+  /** Mark the job past its point of no return (e.g. output committed on disk): later cancels are ignored (#179 section 16). */
+  commit?(): void;
+  /** True once cancel() has been requested (false after commit()). */
   readonly canceled: boolean;
 }
 
@@ -29,6 +31,7 @@ export interface JobSpec<T = unknown> {
   kind: JobKind;
   title: string;
   mediaId?: ID;
+  meta?: Record<string, string>;
   run: (ctx: JobRunContext) => Promise<T>;
 }
 
@@ -39,6 +42,9 @@ interface InternalJob {
   cancelFns: (() => void)[];
   lane: Lane;
   waiters: { resolve: (j: JobInfo) => void }[];
+  committed: boolean;
+  /** True once a terminal snapshot has delivered `info.result` to subscribers (#187). */
+  resultDelivered: boolean;
   promise?: Promise<void>;
 }
 
@@ -70,6 +76,8 @@ export interface JobQueueOptions {
   transcribeConcurrency?: number;
   /** Minimum ms between snapshot emissions (default 100 → ≤10/sec). */
   throttleMs?: number;
+  /** Maximum finished jobs retained in memory (default 100; oldest evicted on finish, #187). */
+  maxFinishedJobs?: number;
 }
 
 export class JobQueue {
@@ -79,9 +87,11 @@ export class JobQueue {
   private running: Record<Lane, number> = { media: 0, export: 0, background: 0, network: 0, transcribe: 0 };
   private readonly limits: Record<Lane, number>;
   private readonly throttleMs: number;
+  private readonly maxFinishedJobs: number;
   private emitTimer: NodeJS.Timeout | null = null;
   private lastEmit = 0;
   private dirty = false;
+  private idleWaiters: (() => void)[] = [];
 
   constructor(opts: JobQueueOptions = {}) {
     this.limits = {
@@ -89,6 +99,7 @@ export class JobQueue {
       network: opts.networkConcurrency ?? 2, transcribe: opts.transcribeConcurrency ?? 1,
     };
     this.throttleMs = opts.throttleMs ?? 100;
+    this.maxFinishedJobs = Math.max(1, opts.maxFinishedJobs ?? 100);
   }
 
   /** Enqueue a job. Returns its initial JobInfo snapshot (status 'queued'). */
@@ -101,6 +112,8 @@ export class JobQueue {
       status: 'queued',
       progress: 0,
       mediaId: spec.mediaId,
+      ...(spec.mediaId ? { mediaIds: [spec.mediaId] } : {}),
+      ...(spec.meta ? { meta: { ...spec.meta } } : {}),
     };
     const job: InternalJob = {
       info,
@@ -109,6 +122,8 @@ export class JobQueue {
       cancelFns: [],
       lane: laneFor(spec.kind),
       waiters: [],
+      committed: false,
+      resultDelivered: false,
     };
     this.jobs.set(id, job);
     this.order.push(id);
@@ -126,6 +141,31 @@ export class JobQueue {
     return this.order.map((id) => ({ ...this.jobs.get(id)!.info }));
   }
 
+  /**
+   * Slim snapshot for IPC broadcasts (#187): each finished job's `result` is included only on the
+   * first snapshot after completion; subsequent snapshots omit `result` and set `resultOmitted: true`.
+   * Call `getResult(id)` to fetch a finished job's result later on demand.
+   */
+  broadcastSnapshot(): JobInfo[] {
+    return this.order.map((id) => {
+      const j = this.jobs.get(id)!;
+      if (isTerminal(j.info.status) && j.info.result !== undefined) {
+        if (j.resultDelivered) {
+          const { result: _omitted, ...rest } = j.info;
+          void _omitted;
+          return { ...rest, resultOmitted: true };
+        }
+        j.resultDelivered = true;
+      }
+      return { ...j.info };
+    });
+  }
+
+  /** Fetch a retained finished job's full result on demand (#187). */
+  getResult(id: ID): unknown {
+    return this.jobs.get(id)?.info.result;
+  }
+
   /** Resolves when the job reaches a terminal status (done / failed / canceled). */
   waitFor(id: ID): Promise<JobInfo> {
     const j = this.jobs.get(id);
@@ -134,15 +174,51 @@ export class JobQueue {
     return new Promise((resolve) => j.waiters.push({ resolve }));
   }
 
-  /** Cancel a queued or running job. No-op for finished/unknown jobs. */
+  /** Attach another mediaId to an in-flight de-duplicated job so every copy receives its updates (#179 section 6). */
+  attachMedia(jobId: ID, mediaId: ID): JobInfo | undefined {
+    const j = this.jobs.get(jobId);
+    if (!j) return undefined;
+    const list = j.info.mediaIds ?? (j.info.mediaId ? [j.info.mediaId] : []);
+    if (!list.includes(mediaId)) {
+      j.info.mediaIds = [...list, mediaId];
+      this.scheduleEmit();
+    }
+    return { ...j.info };
+  }
+
+  /** Resolves once no jobs are running or queued (used during graceful shutdown, #179 section 4). */
+  whenIdle(): Promise<void> {
+    if (this.activeCount === 0 && !this.hasQueued()) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private hasQueued(): boolean {
+    for (const id of this.order) {
+      const st = this.jobs.get(id)?.info.status;
+      if (st === 'queued') return true;
+    }
+    return false;
+  }
+
+  private notifyIdleIfDone(): void {
+    if (this.activeCount === 0 && !this.hasQueued() && this.idleWaiters.length) {
+      const ws = this.idleWaiters.splice(0);
+      for (const w of ws) w();
+    }
+  }
+
+  /** Cancel a queued or running job. No-op for finished/unknown/committed jobs. */
   cancel(id: ID): void {
     const j = this.jobs.get(id);
-    if (!j || isTerminal(j.info.status)) return;
+    if (!j || isTerminal(j.info.status) || j.committed) return;
     if (j.info.status === 'queued') {
       this.finish(j, 'canceled');
+      this.notifyIdleIfDone();
       return;
     }
-    // running: signal the run; status flips to 'canceled' once run() settles
+    if (j.info.status === 'canceling') return;
+    // running -> canceling: status is explicitly 'canceling' so inFlightJob will not hand a dying job to a restart (#179 section 11).
+    j.info.status = 'canceling';
     j.controller.abort();
     const fns = j.cancelFns.splice(0);
     for (const fn of fns) {
@@ -199,7 +275,11 @@ export class JobQueue {
     const ctx: JobRunContext = {
       jobId: j.info.id,
       signal: j.controller.signal,
-      get canceled() { return j.controller.signal.aborted; },
+      get canceled() { return !j.committed && j.controller.signal.aborted; },
+      commit: () => {
+        j.committed = true;
+        if (j.info.status === 'canceling') j.info.status = 'running';
+      },
       setProgress: (p, message) => {
         if (j.info.status !== 'running') return;
         j.info.progress = clamp01(p);
@@ -207,6 +287,7 @@ export class JobQueue {
         this.scheduleEmit();
       },
       onCancel: (fn) => {
+        if (j.committed) return;
         if (j.controller.signal.aborted) { try { fn(); } catch { /* ignore */ } return; }
         j.cancelFns.push(fn);
       },
@@ -216,21 +297,22 @@ export class JobQueue {
       .then(() => j.spec.run(ctx))
       .then(
         (result) => {
-          if (j.controller.signal.aborted) this.finish(j, 'canceled');
+          if (!j.committed && j.controller.signal.aborted) this.finish(j, 'canceled');
           else { j.info.result = result; j.info.progress = 1; this.finish(j, 'done'); }
         },
         (err: unknown) => {
-          if (j.controller.signal.aborted) this.finish(j, 'canceled');
+          if (!j.committed && j.controller.signal.aborted) this.finish(j, 'canceled');
           else this.finish(j, 'failed', errorMessage(err));
         },
       )
       .finally(() => {
         this.running[j.lane]--;
         this.pump();
+        this.notifyIdleIfDone();
       });
   }
 
-  private finish(j: InternalJob, status: Exclude<JobStatus, 'queued' | 'running'>, error?: string): void {
+  private finish(j: InternalJob, status: Exclude<JobStatus, 'queued' | 'running' | 'canceling'>, error?: string): void {
     if (isTerminal(j.info.status)) return;
     j.info.status = status;
     j.info.finishedAt = Date.now();
@@ -240,8 +322,22 @@ export class JobQueue {
     j.cancelFns.length = 0;
     const waiters = j.waiters.splice(0);
     const snap = { ...j.info };
+    this.pruneFinished();
     for (const w of waiters) w.resolve(snap);
     this.scheduleEmit();
+  }
+
+  private pruneFinished(): void {
+    const finishedIds: ID[] = [];
+    for (const id of this.order) {
+      const j = this.jobs.get(id);
+      if (j && isTerminal(j.info.status)) finishedIds.push(id);
+    }
+    const excess = finishedIds.length - this.maxFinishedJobs;
+    if (excess <= 0) return;
+    const drop = new Set(finishedIds.slice(0, excess));
+    for (const id of drop) this.jobs.delete(id);
+    this.order = this.order.filter((id) => !drop.has(id));
   }
 
   private scheduleEmit(): void {
@@ -259,7 +355,7 @@ export class JobQueue {
     if (!this.dirty) return;
     this.dirty = false;
     this.lastEmit = Date.now();
-    const snapshot = this.list();
+    const snapshot = this.broadcastSnapshot();
     for (const cb of this.listeners) {
       try { cb(snapshot); } catch { /* listener errors must not break the queue */ }
     }

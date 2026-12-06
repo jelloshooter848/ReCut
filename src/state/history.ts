@@ -51,6 +51,15 @@ export function carryViewState(restored: Project, current: Project): Project {
         if (cur[k] === undefined) delete m[k];
         else (m as unknown as Record<string, unknown>)[k] = cur[k];
       }
+      // Shot detection runs are quiet mirrors: if a detection ran after the snapshot being restored (shotsRun changed),
+      // carry its shots forward so Undo never deletes detected shots while leaving status 'done' (#179 section 10).
+      // Hand edits within the same shotsRun keep their undoable history.
+      if (cur.shotsRun && cur.shotsRun !== m.shotsRun) {
+        m.detectedScenes = cur.detectedScenes;
+        m.shotsRun = cur.shotsRun;
+        if (cur.shotsEdited === undefined) delete m.shotsEdited;
+        else m.shotsEdited = cur.shotsEdited;
+      }
     }
     if (current.activeSequenceId && draft.sequences[current.activeSequenceId]) {
       draft.activeSequenceId = current.activeSequenceId;

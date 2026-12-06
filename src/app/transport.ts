@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { INITIAL_TRANSPORT_OWNER, nextTransportOwner, type TransportOwnerState } from './transportOwner';
 
 /**
  * Transport registry: whichever monitor (Source or Program) was used last becomes the target of the
@@ -29,35 +30,61 @@ export interface Transport {
   isPlaying(): boolean;
 }
 
+let owner: TransportOwnerState = INITIAL_TRANSPORT_OWNER;
 let active: Transport | null = null;
 const transports = new Map<string, Transport>();
 const listeners = new Set<(t: Transport | null) => void>();
-/** Id of a monitor that just unregistered while active (see registerTransport). */
-let pendingRestore: string | null = null;
+
+function syncActive(): void {
+  const next = owner.active ? transports.get(owner.active) ?? null : null;
+  if (next === active) return;
+  active = next;
+  listeners.forEach((l) => l(active));
+}
 
 export function registerTransport(t: Transport): () => void {
   transports.set(t.id, t);
-  if (!active) setActiveTransport(t.id);
-  else if (active.id === t.id && active !== t) { active = t; listeners.forEach((l) => l(active)); }
-  else if (pendingRestore === t.id) setActiveTransport(t.id);
+  const step = nextTransportOwner(owner, { type: 'register', id: t.id });
+  owner = step.state;
+  if (owner.active === t.id && active !== t) {
+    active = t;
+    listeners.forEach((l) => l(active));
+  } else {
+    syncActive();
+  }
   return () => {
     if (transports.get(t.id) !== t) return; // already replaced by a newer registration of the same id
     transports.delete(t.id);
-    if (active?.id === t.id) {
-      setActiveTransport(transports.keys().next().value ?? null);
-      // React re-runs effects as cleanup → setup: if the same monitor re-registers in this tick, it keeps the keys.
-      pendingRestore = t.id;
-      queueMicrotask(() => { if (pendingRestore === t.id) pendingRestore = null; });
+    const fallbackId = transports.keys().next().value ?? null;
+    const ustep = nextTransportOwner(owner, { type: 'unregister', id: t.id, fallbackId });
+    owner = ustep.state;
+    syncActive();
+    if (owner.restore === t.id) {
+      // React re-runs effects as cleanup -> setup: if the same monitor re-registers in this tick, it keeps the keys.
+      queueMicrotask(() => { owner = nextTransportOwner(owner, { type: 'clearRestore', id: t.id }).state; });
     }
   };
 }
 
 export function setActiveTransport(id: string | null): void {
-  pendingRestore = null;
-  const next = id ? transports.get(id) ?? null : null;
-  if (next === active) return;
-  active = next;
-  listeners.forEach((l) => l(active));
+  owner = nextTransportOwner(owner, { type: 'activate', id }).state;
+  syncActive();
+}
+
+/** Notify that monitor `id` started playing: pauses any other running monitor so audio never doubles (#179 section 12). */
+export function notifyTransportStarted(id: string): void {
+  const step = nextTransportOwner(owner, { type: 'started', id });
+  owner = step.state;
+  syncActive();
+  if (step.pauseId) {
+    const other = transports.get(step.pauseId);
+    if (other?.isPlaying()) other.pause();
+  }
+}
+
+/** Notify that monitor `id` stopped playing. */
+export function notifyTransportStopped(id: string): void {
+  owner = nextTransportOwner(owner, { type: 'stopped', id }).state;
 }
 
 export function getActiveTransport(): Transport | null { return active; }

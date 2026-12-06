@@ -7,11 +7,15 @@ import { Toggle } from '@/components/ui/Toggle';
 import { Select } from '@/components/ui/Select';
 import { NumberField } from '@/components/ui/NumberField';
 import { useStore } from '@/state/store';
-import { recutApi } from '@/state/mediaActions';
+import { recutApi, verifyMediaOnline } from '@/state/mediaActions';
+import { thumbs, waves } from '@/app/media';
+import { useActiveJobs } from '@/app/jobsStore';
+import { confirm } from '@/app/dialogs/ConfirmDialog';
+import { formatBytes } from '@/panels/export/settings';
 import { resetAllLayouts } from '@/components/layout/layoutStore';
 import { runCommand } from '@/keyboard/shortcuts';
 import { COMMAND_IDS } from '@/keyboard/commandIds';
-import type { AppInfo } from '@shared/ipc';
+import type { AppInfo, CacheStats } from '@shared/ipc';
 import type { ProjectSettings } from '@shared/model';
 import { toast } from '@/components/ui/toastStore';
 import { installedSummary, useOcrStatus } from '@/state/ocrStatus';
@@ -66,6 +70,9 @@ export function PreferencesDialog() {
   const open = useStore((s) => s.ui.dialogs.preferences);
   const settings = useStore((s) => s.project.settings);
   const [info, setInfo] = useState<AppInfo | null>(null);
+  const [cacheInfo, setCacheInfo] = useState<CacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const activeJobs = useActiveJobs();
   const ocrLanguages = useOcrStatus((s) => s.languages);
   useEffect(() => { if (open) void useOcrStatus.getState().refresh(); }, [open]);
   const whisperModels = useWhisperStatus((s) => s.models);
@@ -75,12 +82,57 @@ export function PreferencesDialog() {
   const checkingUpdates = useUpdateStore((s) => s.checking);
   useEffect(() => { if (open) void refreshUpdateStatus(); }, [open]);
   useEffect(() => {
-    if (!open || info) return;
-    recutApi()?.appInfo().then(setInfo).catch(() => setInfo(null));
+    if (!open) return;
+    let alive = true;
+    const api = recutApi();
+    if (!info && api) void api.appInfo().then((v) => { if (alive) setInfo(v); }).catch(() => { if (alive) setInfo(null); });
+    if (api?.cacheStats) void api.cacheStats().then((v) => { if (alive) setCacheInfo(v); }).catch(() => { if (alive) setCacheInfo(null); });
+    return () => { alive = false; };
   }, [open, info]);
   if (!open) return null;
   const close = () => useStore.getState().closeDialog('preferences');
   const set = (patch: Partial<ProjectSettings>) => useStore.getState().setSettings(patch);
+  const refreshCache = () => {
+    const api = recutApi();
+    if (api?.cacheStats) void api.cacheStats().then(setCacheInfo).catch(() => {});
+  };
+  const changeCacheFolder = async () => {
+    const api = recutApi();
+    if (!api?.setCacheDir) return;
+    const picked = await api.openFolder({ title: 'Choose cache folder', defaultPath: info?.cacheDir });
+    if (!picked) return;
+    const res = await api.setCacheDir(picked);
+    if (!res.ok) { toast('error', res.error); return; }
+    setInfo((prev) => (prev ? { ...prev, cacheDir: res.dir } : prev));
+    refreshCache();
+    toast('ok', `Cache folder changed to ${res.dir}`);
+  };
+  const handleClearCache = async () => {
+    const api = recutApi();
+    if (!api?.clearCache || clearingCache) return;
+    const choice = await confirm({
+      type: 'warning',
+      title: 'Clear cache?',
+      message: `Delete cached proxies, thumbnails, waveforms and analysis data (${cacheInfo ? formatBytes(cacheInfo.totalBytes) : 'all'})?`,
+      detail: 'Your project files and original media are untouched. Derived files will be regenerated on demand.',
+      buttons: ['Clear Cache', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (choice !== 0) return;
+    setClearingCache(true);
+    try {
+      const res = await api.clearCache();
+      if (!res.ok) { toast('warn', res.error); return; }
+      thumbs.clear();
+      waves.clear();
+      void verifyMediaOnline();
+      toast('ok', `Cache cleared (freed ${formatBytes(res.freedBytes)})`);
+      refreshCache();
+    } finally {
+      setClearingCache(false);
+    }
+  };
 
   return (
     <Dialog open title="Preferences" onClose={close} width={560} footer={<Button variant="primary" onClick={close}>Done</Button>}>
@@ -125,8 +177,37 @@ export function PreferencesDialog() {
         <Section title="Application">
           <Row label="Cache folder">
             <span className="mono text-sm ellipsis grow" title={info?.cacheDir}>{info?.cacheDir ?? (recutApi() ? '…' : 'unavailable outside the desktop app')}</span>
-            {info?.cacheDir ? <Button size="sm" onClick={() => recutApi()?.showItemInFolder(info.cacheDir).catch(() => toast('error', 'Could not open the cache folder'))}>Reveal</Button> : null}
+            {info?.cacheDir ? (
+              <>
+                <Button size="sm" disabled={activeJobs.length > 0} title={activeJobs.length > 0 ? 'Wait for running jobs to finish first' : 'Choose a different cache folder'} onClick={() => { void changeCacheFolder(); }}>Change…</Button>
+                <Button size="sm" onClick={() => recutApi()?.showItemInFolder(info.cacheDir).catch(() => toast('error', 'Could not open the cache folder'))}>Reveal</Button>
+              </>
+            ) : null}
           </Row>
+          {cacheInfo ? (
+            <Row label="Cache usage" hint="Derived media on disk (proxies, thumbnails, waveforms, analysis)">
+              <div className="col grow" style={{ gap: 4, minWidth: 0 }}>
+                <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                  <span className="text-sm mono" data-testid="prefs-cache-total">{formatBytes(cacheInfo.totalBytes)}</span>
+                  <Button
+                    size="sm"
+                    disabled={clearingCache || activeJobs.length > 0 || cacheInfo.totalBytes === 0}
+                    title={activeJobs.length > 0 ? 'Cannot clear cache while background jobs are running' : 'Delete cached files'}
+                    onClick={() => { void handleClearCache(); }}
+                    data-testid="prefs-cache-clear"
+                  >
+                    {clearingCache ? 'Clearing…' : 'Clear cache'}
+                  </Button>
+                </div>
+                <div className="text-xs text-dim" data-testid="prefs-cache-breakdown" style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px' }}>
+                  {cacheInfo.subdirs.filter((s) => s.bytes > 0).map((s) => (
+                    <span key={s.subdir}>{s.label}: <span className="mono">{formatBytes(s.bytes)}</span></span>
+                  ))}
+                  {cacheInfo.totalBytes === 0 ? <span>Empty</span> : null}
+                </div>
+              </div>
+            </Row>
+          ) : null}
           <Row label="FFmpeg">
             <span className="mono text-sm ellipsis grow" title={info?.ffmpegPath ?? ''}>
               {info ? (info.ffmpegPath ? `${info.ffmpegPath}${info.ffmpegVersion ? ` (${info.ffmpegVersion})` : ''}` : 'not found') : '…'}

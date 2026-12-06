@@ -21,6 +21,7 @@ import { cuesAt, onScreenTranscript, transcriptIndex, type TranscriptCue } from 
 import { secondsToFramesFloor, framesToSeconds, fpsValue } from '../../shared/time';
 import { sequenceDuration, resolveSubtitleCues, type ResolvedCue } from '../../shared/timeline';
 import { PlaybackClock } from './clock';
+import { FREE_PLAY_MODE, playModeAfterSeek, type PlayMode } from '../app/transportOwner';
 import { MediaElementPool, poolKey } from './elementPool';
 import { mixesWith, planFrame, type FramePlan, type LayerPlan, type AudioPlan, type MissingMedia } from './planner';
 import { clampElementTime, toElementTime } from './mediaSource';
@@ -50,6 +51,7 @@ export function getStillImage(path: string, onReady?: () => void): { img: HTMLIm
     imageCache.delete(path); imageCache.set(path, entry); // LRU bump
   } else {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     const e: { img: HTMLImageElement; error: string | null; waiters: Set<() => void> } = { img, error: null, waiters: new Set() };
     const flush = () => { const w = [...e.waiters]; e.waiters.clear(); for (const cb of w) cb(); };
@@ -211,6 +213,8 @@ export class SequencePlayer {
   private rate = 1;
   private playing = false;
   private loop: { inF: number; outF: number } | null = null;
+  private playMode: PlayMode = FREE_PLAY_MODE;
+  private clockRole: 'master' | 'follower' = 'master';
   private frameOffset = 0;
   private rafId: number | null = null;
   private lastFrame = -1;
@@ -345,11 +349,22 @@ export class SequencePlayer {
   }
 
   /** Move the playhead. While paused, seeks in quick succession are a scrub (see SCRUB_REST_MS). */
-  seek(frame: number): void { this.seekTo(frame, true); }
+  seek(frame: number): void {
+    this.playMode = playModeAfterSeek(this.playMode, Math.round(frame));
+    this.seekTo(frame, true);
+  }
+
+  /** Re-render at the current shared clock position without mutating the clock (used for SyncGroup followers). */
+  syncToClock(): void {
+    this.lastFrame = -1;
+    this.requestTick();
+  }
 
   private seekTo(frame: number, scrub: boolean): void {
     const f = Math.max(0, Math.min(this.durationFrames, Math.round(frame)));
-    this.clock.seek(framesToSeconds(f - this.frameOffset, this.fps) + 1e-6);
+    if (this.clockRole === 'master') {
+      this.clock.seek(framesToSeconds(f - this.frameOffset, this.fps) + 1e-6);
+    }
     if (scrub && !this.playing && this.plannedFrame !== -1 && f !== this.plannedFrame) this.noteMove();
     this.lastFrame = -1;
     this.requestTick();
@@ -378,12 +393,16 @@ export class SequencePlayer {
     if (this.destroyed || this.playing || !this.seq) return;
     if (this.rate === 0) this.rate = 1;
     const f = this.currentFrame();
-    if (this.rate > 0 && f >= (this.loop ? this.loop.outF : this.durationFrames)) this.seekTo(this.loop ? this.loop.inF : 0, false);
-    if (this.rate < 0 && f <= (this.loop ? this.loop.inF : 0)) this.seekTo(this.loop ? this.loop.outF - 1 : this.durationFrames - 1, false);
+    if (this.clockRole === 'master') {
+      if (this.rate > 0 && f >= (this.loop ? this.loop.outF : this.durationFrames)) this.seekTo(this.loop ? this.loop.inF : 0, false);
+      if (this.rate < 0 && f <= (this.loop ? this.loop.inF : 0)) this.seekTo(this.loop ? this.loop.outF - 1 : this.durationFrames - 1, false);
+    }
     this.playing = true;
     this.heldSince = -1;
-    this.clock.setRate(this.rate);
-    if (!this.clock.isRunning) this.clock.start(this.clock.now());
+    if (this.clockRole === 'master') {
+      this.clock.setRate(this.rate);
+      if (!this.clock.isRunning) this.clock.start(this.clock.now());
+    }
     if (this.audioContext && this.audioContext.state === 'suspended') void this.audioContext.resume().catch(() => {});
     this.lastFrame = -1;
     this.emitState();
@@ -393,9 +412,12 @@ export class SequencePlayer {
   pause(): void {
     if (!this.playing) return;
     this.playing = false;
-    this.clock.stop();
-    // Land exactly on the current frame so paused display is deterministic.
-    this.clock.seek(framesToSeconds(this.currentFrame() - this.frameOffset, this.fps) + 1e-6);
+    if (this.playMode.kind === 'once') this.playMode = FREE_PLAY_MODE;
+    if (this.clockRole === 'master') {
+      this.clock.stop();
+      // Land exactly on the current frame so paused display is deterministic.
+      this.clock.seek(framesToSeconds(this.currentFrame() - this.frameOffset, this.fps) + 1e-6);
+    }
     this.pauseAllElements();
     this.lastFrame = -1;
     this.emitState();
@@ -417,7 +439,7 @@ export class SequencePlayer {
     const wasNative = this.isNative();
     this.rate = r;
     if (this.playing) {
-      this.clock.setRate(r);
+      if (this.clockRole === 'master') this.clock.setRate(r);
       if (wasNative !== this.isNative()) this.pauseAllElements();
     } else {
       this.play();
@@ -426,10 +448,35 @@ export class SequencePlayer {
   }
 
   setLoopRange(inF: number, outF: number | null): void {
-    if (outF === null || outF <= inF) this.loop = null;
-    else this.loop = { inF: Math.max(0, inF), outF };
+    if (outF === null || outF <= inF) {
+      this.loop = null;
+      if (this.playMode.kind === 'loop') this.playMode = FREE_PLAY_MODE;
+    } else {
+      this.loop = { inF: Math.max(0, inF), outF };
+      this.playMode = { kind: 'loop', inF: Math.max(0, inF), outF };
+    }
     this.emitState();
   }
+
+  /** Set explicit playback mode (free, one-shot In→Out, or loop, #179 section 12). */
+  setPlayMode(mode: PlayMode): void {
+    this.playMode = mode;
+    if (mode.kind === 'loop') {
+      this.loop = { inF: mode.inF, outF: mode.outF };
+    } else if (mode.kind === 'once') {
+      // Play In→Out always plays forward: normalize any negative JKL rate (#179 section 12).
+      if (this.rate <= 0) this.rate = 1;
+      this.loop = null;
+    } else {
+      this.loop = null;
+    }
+    this.emitState();
+  }
+
+  getPlayMode(): PlayMode { return this.playMode; }
+
+  setClockRole(role: 'master' | 'follower'): void { this.clockRole = role; }
+  getClockRole(): 'master' | 'follower' { return this.clockRole; }
 
   /**
    * The master output node (all tracks are mixed into it before the destination), or null without an
@@ -475,7 +522,7 @@ export class SequencePlayer {
   useClock(clock: PlaybackClock): void {
     const pos = this.clock.now();
     this.clock = clock;
-    if (!clock.isRunning && !this.playing) clock.seek(pos);
+    if (this.clockRole === 'master' && !clock.isRunning && !this.playing) clock.seek(pos);
     this.invalidate();
     this.requestTick();
   }
@@ -588,14 +635,28 @@ export class SequencePlayer {
     let frame = this.currentFrame();
 
     if (this.playing) {
-      const endF = this.loop ? this.loop.outF : this.durationFrames;
-      const startF = this.loop ? this.loop.inF : 0;
-      if (this.rate > 0 && frame >= endF) {
-        if (this.loop) { this.seekTo(startF, false); frame = this.currentFrame(); }
-        else { this.playing = false; this.clock.stop(); this.seekTo(this.durationFrames, false); frame = this.durationFrames; this.pauseAllElements(); this.emitState(); }
-      } else if (this.rate < 0 && frame <= startF) {
-        if (this.loop) { this.seekTo(endF - 1, false); frame = this.currentFrame(); }
-        else { this.playing = false; this.clock.stop(); this.seekTo(0, false); frame = 0; this.pauseAllElements(); this.emitState(); }
+      if (this.clockRole === 'follower') {
+        // Followers hold their last/first frame without stopping or rewinding the shared clock (#179 section 8).
+        if (this.durationFrames <= 0 || frame >= this.durationFrames) this.pauseAllElements();
+      } else if (this.playMode.kind === 'once' && this.rate > 0 && frame >= this.playMode.outF - 1) {
+        const stopF = Math.max(this.playMode.inF, this.playMode.outF - 1);
+        this.playMode = FREE_PLAY_MODE;
+        this.playing = false;
+        this.clock.stop();
+        this.seekTo(stopF, false);
+        frame = stopF;
+        this.pauseAllElements();
+        this.emitState();
+      } else {
+        const endF = this.loop ? this.loop.outF : this.durationFrames;
+        const startF = this.loop ? this.loop.inF : 0;
+        if (this.rate > 0 && frame >= endF) {
+          if (this.loop) { this.seekTo(startF, false); frame = this.currentFrame(); }
+          else { this.playing = false; this.clock.stop(); this.seekTo(this.durationFrames, false); frame = this.durationFrames; this.pauseAllElements(); this.emitState(); }
+        } else if (this.rate < 0 && frame <= startF) {
+          if (this.loop) { this.seekTo(endF - 1, false); frame = this.currentFrame(); }
+          else { this.playing = false; this.clock.stop(); this.seekTo(0, false); frame = 0; this.pauseAllElements(); this.emitState(); }
+        }
       }
     }
 

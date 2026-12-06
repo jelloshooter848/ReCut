@@ -24,7 +24,12 @@ import { adaptFfmpegArgs, ffmpegFileArg, ffmpegMajorVersionSync, getFfmpegPath }
 import { ffmpegMissingMessage } from '../../shared/ipc';
 import { CHUNK_MAX_AUDIO_SEGMENTS, CHUNK_MAX_SEGMENTS, planExportChunks, sampleIndexAt, shouldChunk, type ExportChunk } from './chunks';
 import { exportSourceWarnings, FfmpegProblemCollector, ffmpegInputPaths, planSourceEndChecks, type FfmpegRunProblems } from './ffmpegWarnings';
+import { activeStallLimitMs, createFfmpegWatch, nextFfmpegWatch } from './ffmpegWatch';
 import { checkSourceEnds } from './sourceCheck';
+import { formatDiskSpaceError, isDiskFullError } from '../fsSpace';
+import {
+  buildLoudnormApplyFilter, buildLoudnormMeasureFilter, clampLoudnessTarget, DEFAULT_LOUDNESS_TARGET_LUFS, parseLoudnormJson,
+} from '../../shared/loudness';
 import { envVar } from '../env';
 
 // Canonical form of a path for comparisons (realpath, else realpath(dir)/basename, else path.resolve); renderGraph
@@ -295,12 +300,33 @@ export function finalizeExportOutput(partPath: string, outputPath: string, ops: 
   try { ops.unlinkSync(backup); } catch { /* stale backup next to the output; harmless */ }
 }
 
+/** Prefix for runExport temp folders inside os.tmpdir() (distinct from test fixture temp dirs). */
+export const EXPORT_TMP_PREFIX = 'recut-export-run-';
+
+/** Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4). */
+export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
+  let removed = 0;
+  let names: string[];
+  try { names = await fs.promises.readdir(tmpRoot); } catch { return 0; }
+  await Promise.all(
+    names
+      .filter((n) => n.startsWith(EXPORT_TMP_PREFIX))
+      .map(async (n) => {
+        try {
+          await fs.promises.rm(path.join(tmpRoot, n), { recursive: true, force: true });
+          removed++;
+        } catch { /* in use or inaccessible */ }
+      }),
+  );
+  return removed;
+}
+
 /**
  * Runs an export to completion without a queue. Rejects on ffmpeg failure (message carries the last
  * stderr lines) or cancel (message "Export canceled").
  */
 export async function runExport(req: ExportRequest, onProgress?: ExportProgress, signal?: AbortSignal, opts: ExportRunOptions = {}): Promise<ExportRunResult> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recut-export-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), EXPORT_TMP_PREFIX));
   const subtitleFilePath = path.join(tmpDir, 'subtitles.srt');
   const chaptersFilePath = path.join(tmpDir, 'chapters.txt');
   /** Reserved render temps not moved onto their output yet (deleted on failure). */
@@ -323,27 +349,40 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
     }
     const n = graphs.length;
     let chunks = 1, audioChunks = 1;
-    for (let i = 0; i < n; i++) {
-      const graph = graphs[i];
-      const file = outputs.files[i];
-      const reserved = reserveRenderTemp(graph.outputPath);
-      parts.push({ path: reserved.path, stamp: reserved.stamp, outputPath: graph.outputPath });
-      const fileProgress: ExportProgress | undefined = n > 1 && onProgress
-        ? (p, msg) => onProgress((i + p) / n, `${file.label ?? `File ${i + 1}`} (${i + 1}/${n}): ${msg ?? ''}`.trim())
-        : onProgress;
-      const fileDir = n > 1 ? fs.mkdtempSync(path.join(tmpDir, `file-${i}-`)) : tmpDir;
-      const used = await renderOutputFile(file.req, graph, file.audioTrackId, reserved.path, fileDir, chaptersContent ? chaptersFilePath : null, subtitleFilePath,
-        softSubtitleFilePaths.slice(0, graph.softSubtitles.length), fileProgress, signal, opts, ffmpegRuns);
-      chunks = Math.max(chunks, used.chunks);
-      audioChunks = Math.max(audioChunks, used.audioChunks);
+    // Place chunked export intermediate files beside the output so they use the output drive rather than a
+    // smaller system temp volume (#186); fall back to tmpDir if creating beside the output fails.
+    let chunkRootDir: string | null = null;
+    try {
+      chunkRootDir = fs.mkdtempSync(path.join(path.dirname(graphs[0].outputPath), '.recut-export-chunks-'));
+    } catch {
+      chunkRootDir = null;
+    }
+    try {
+      for (let i = 0; i < n; i++) {
+        const graph = graphs[i];
+        const file = outputs.files[i];
+        const reserved = reserveRenderTemp(graph.outputPath);
+        parts.push({ path: reserved.path, stamp: reserved.stamp, outputPath: graph.outputPath });
+        const fileProgress: ExportProgress | undefined = n > 1 && onProgress
+          ? (p, msg) => onProgress((i + p) / n, `${file.label ?? `File ${i + 1}`} (${i + 1}/${n}): ${msg ?? ''}`.trim())
+          : onProgress;
+        const baseWorkDir = chunkRootDir ?? tmpDir;
+        const fileDir = n > 1 ? fs.mkdtempSync(path.join(baseWorkDir, `file-${i}-`)) : baseWorkDir;
+        const used = await renderOutputFile(file.req, graph, file.audioTrackId, reserved.path, fileDir, chaptersContent ? chaptersFilePath : null, subtitleFilePath,
+          softSubtitleFilePaths.slice(0, graph.softSubtitles.length), fileProgress, signal, opts, ffmpegRuns);
+        chunks = Math.max(chunks, used.chunks);
+        audioChunks = Math.max(audioChunks, used.audioChunks);
+      }
+    } finally {
+      if (chunkRootDir) { try { fs.rmSync(chunkRootDir, { recursive: true, force: true }); } catch { /* best effort */ } }
     }
 
     // FFmpeg exits 0 when a source ends early or has damaged data and the graph pads the clip: check where each
     // source's data really ends (best effort), then turn that and FFmpeg's problem lines into warnings.
     onProgress?.(0.999, 'Checking the sources');
-    const ends = await checkSourceEnds(planSourceEndChecks(graphs, req.media), signal);
+    const sourceEnds = await checkSourceEnds(planSourceEndChecks(graphs, req.media), signal);
     if (signal?.aborted) throw new Error('Export canceled');
-    const sourceWarnings = exportSourceWarnings(ffmpegRuns, ends, req.media);
+    const sourceWarnings = exportSourceWarnings(ffmpegRuns, sourceEnds.ends, req.media, sourceEnds.covered);
 
     // ffmpeg wrote into the files reserved above; never move anything else onto an output.
     for (let i = 0; i < parts.length; i++) {
@@ -353,6 +392,13 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         throw new Error(`The render file "${part.path}" was replaced by another file during the export. It was left untouched; export again.`);
       }
     }
+    // Pre-check sidecar target before moving any video output (#179 section 5) so a conflict never leaves
+    // the video replaced while the export throws.
+    const srtContent = outputs.sidecarPath && req.subtitles?.length ? buildSubtitleSrt(req) : '';
+    if (outputs.sidecarPath && srtContent && !req.overwrite && exportStatPath(outputs.sidecarPath)) {
+      throw new ExportOutputExistsError(outputs.sidecarPath);
+    }
+
     const written: string[] = [];
     while (parts.length) {
       const part = parts[0];
@@ -370,18 +416,16 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
       written.push(part.outputPath);
     }
 
-    // Sidecar: its path was checked against the project's sources by buildExportGraphs. Written to a new temp
-    // (random name, created exclusively) in the same folder and renamed, so a failed write never leaves a
-    // truncated .srt and no existing file is ever written through. A per-track export writes one, `<base>.srt`.
+    // Sidecar: once the video outputs have been finalized, never discard the finished video if the sidecar
+    // write fails — leave the video in place and report both the written video and the sidecar error (#179 section 5).
     let sidecarPath: string | undefined;
-    if (outputs.sidecarPath && req.subtitles?.length) {
-      const srt = buildSubtitleSrt(req);
-      if (srt) {
-        const target = outputs.sidecarPath;
+    if (outputs.sidecarPath && srtContent) {
+      const target = outputs.sidecarPath;
+      try {
         if (!req.overwrite && exportStatPath(target)) throw new ExportOutputExistsError(target);
         const temp = exportSidecarTempPath(target.replace(/\.srt$/i, ''), randomToken()); // <base>.recut-part-<token>.srt
         try {
-          fs.writeFileSync(temp, srt, { encoding: 'utf8', flag: 'wx' });
+          fs.writeFileSync(temp, srtContent, { encoding: 'utf8', flag: 'wx' });
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== 'EEXIST') sidecarTemp = temp; // ours (possibly partial): clean up
           throw e;
@@ -390,6 +434,8 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         fs.renameSync(sidecarTemp, target);
         sidecarTemp = null;
         sidecarPath = target;
+      } catch (e) {
+        throw new Error(`Video exported to "${written[0]}", but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     onProgress?.(1, 'Done');
@@ -418,12 +464,75 @@ async function renderOutputFile(
     await runChunkedExport(req, graph, chunks, audioChunks, tmpDir, chaptersFile, softSubtitleFiles, partPath, onProgress, signal, opts.onSpawn, runs, audioTrackId);
   } else {
     if (graph.subtitleContent) fs.writeFileSync(subtitleFilePath, graph.subtitleContent, 'utf8');
+    let filterGraph = graph.filterGraph;
+    const rawArgs = graph.args.slice();
+    let pass2Progress = onProgress;
+
+    // Optional two-pass EBU R128 loudness normalization (`loudnorm`) (#190).
+    if (req.settings.normalizeLoudness) {
+      const target = clampLoudnessTarget(req.settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS);
+      const outs = graph.audioOutputs.length ? graph.audioOutputs : [{ label: '[aout]', channels: graph.channels, name: '' }];
+      const aGraph = buildRenderGraph(req, { range: { startF: graph.startF, endF: graph.endF }, streams: 'audio', canonicalPath, audioTrackId });
+      const measureFilter = buildLoudnormMeasureFilter(target);
+      const applyFilters: (string | null)[] = [];
+      for (let k = 0; k < outs.length; k++) {
+        if (signal?.aborted) throw new Error('Export canceled');
+        const o = outs[k];
+        const mScript = path.join(tmpDir, `loudnorm-p1-${k}.txt`);
+        const mLabel = `[a_lnm_${k}]`;
+        fs.writeFileSync(mScript, `${aGraph.filterGraph};\n${o.label}${measureFilter}${mLabel}`, 'utf8');
+        const mArgs = [
+          '-hide_banner', '-nostdin', '-y',
+          ...fileInputs(aGraph.inputArgs),
+          '-filter_complex_script', mScript,
+          '-map', mLabel,
+          '-vn', '-sn', '-dn',
+          '-f', 'null', '-',
+        ];
+        const stderrLines: string[] = [];
+        const baseP = (k / outs.length) * 0.15;
+        const spanP = 0.15 / outs.length;
+        onProgress?.(baseP, 'Measuring loudness (pass 1)');
+        await runFfmpeg(
+          mArgs,
+          graph.durationSec,
+          (p) => onProgress?.(baseP + p * spanP, `Measuring loudness (pass 1 · ${Math.round(p * 100)}%)`),
+          signal,
+          opts.onSpawn,
+          undefined,
+          { loglevel: 'info', captureStderr: stderrLines },
+        );
+        const stats = parseLoudnormJson(stderrLines.join('\n'));
+        applyFilters.push(stats ? buildLoudnormApplyFilter(target, stats) : null);
+      }
+      // Splice measured linear loudnorm filters onto each non-silent output audio stream.
+      const extraChains: string[] = [];
+      for (let k = 0; k < outs.length; k++) {
+        const af = applyFilters[k];
+        if (!af) continue;
+        const origLabel = outs[k].label;
+        const normLabel = `[a_ln_${k}]`;
+        extraChains.push(`${origLabel}${af},aresample=${graph.sampleRate}${normLabel}`);
+        for (let ai = 0; ai < rawArgs.length - 1; ai++) {
+          if (rawArgs[ai] === '-map' && rawArgs[ai + 1] === origLabel) {
+            rawArgs[ai + 1] = normLabel;
+          }
+        }
+      }
+      if (extraChains.length) {
+        filterGraph = `${filterGraph};\n${extraChains.join(';\n')}`;
+      }
+      if (onProgress) {
+        pass2Progress = (p, msg) => onProgress(0.15 + p * 0.85, msg ? `Pass 2: ${msg}` : 'Encoding (pass 2)');
+      }
+    }
+
     const scriptPath = path.join(tmpDir, 'filter.txt');
-    fs.writeFileSync(scriptPath, graph.filterGraph, 'utf8');
-    const args = fileInputs(graph.args.map((a) => (a === FILTER_SCRIPT_TOKEN ? scriptPath : a)));
+    fs.writeFileSync(scriptPath, filterGraph, 'utf8');
+    const args = fileInputs(rawArgs.map((a) => (a === FILTER_SCRIPT_TOKEN ? scriptPath : a)));
     args[args.length - 1] = ffmpegFileArg(partPath);
-    onProgress?.(0, 'Starting ffmpeg');
-    await runFfmpeg(args, graph.durationSec, onProgress, signal, opts.onSpawn, runs);
+    pass2Progress?.(0, 'Starting ffmpeg');
+    await runFfmpeg(args, graph.durationSec, pass2Progress, signal, opts.onSpawn, runs);
   }
   return { chunks: Math.max(1, chunks.length), audioChunks: Math.max(1, audioChunks.length) };
 }
@@ -573,10 +682,34 @@ async function runChunkedExport(
   const aIn = n ? 1 : 0;
   const chIn = aIn + aLists.length;
   const subIn = chIn + (chaptersFile ? 1 : 0);
+  // Optional two-pass loudnorm on chunked exports: measure each concatenated PCM track, then filter on join (#190).
+  const chunkLoudnormArgs: string[] = [];
+  if (req.settings.normalizeLoudness) {
+    const target = clampLoudnessTarget(req.settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS);
+    const measureFilter = buildLoudnormMeasureFilter(target);
+    for (let k = 0; k < aLists.length; k++) {
+      if (signal?.aborted) throw new Error('Export canceled');
+      const stderrLines: string[] = [];
+      const mArgs = ['-hide_banner', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', ffmpegFileArg(aLists[k]), '-af', measureFilter, '-vn', '-f', 'null', '-'];
+      await runFfmpeg(
+        mArgs,
+        full.durationSec,
+        (p) => report(W_MUX * 0.4, p, `Measuring loudness (${k + 1}/${aLists.length})`),
+        signal,
+        onSpawn,
+        undefined,
+        { loglevel: 'info', captureStderr: stderrLines },
+      );
+      const stats = parseLoudnormJson(stderrLines.join('\n'));
+      if (stats) {
+        chunkLoudnormArgs.push(`-filter:a:${k}`, `${buildLoudnormApplyFilter(target, stats)},aresample=${full.sampleRate}`);
+      }
+    }
+  }
   const args = ['-hide_banner', '-nostdin', '-y', ...inputs,
     ...(n ? ['-map', '0:v:0'] : []), ...aLists.flatMap((_, k) => ['-map', `${aIn + k}:a:0`]), ...softSubtitleFiles.flatMap((_, k) => ['-map', `${subIn + k}:s:0`]),
     ...outputMetadataArgs(chaptersFile ? chIn : null),
-    ...(n ? ['-c:v', 'copy', ...(hevcTag ? ['-tag:v', 'hvc1'] : [])] : ['-vn']), ...full.audioCodecArgs, ...full.subtitleCodecArgs, ...full.streamArgs,
+    ...(n ? ['-c:v', 'copy', ...(hevcTag ? ['-tag:v', 'hvc1'] : [])] : ['-vn']), ...chunkLoudnormArgs, ...full.audioCodecArgs, ...full.subtitleCodecArgs, ...full.streamArgs,
     ...full.muxArgs.slice(0, -2), '-t', sec(n ? Math.max(full.durationSec, full.outputDurationSec) : full.durationSec), ...full.muxArgs.slice(-2), ffmpegFileArg(partPath)];
   try {
     if (signal?.aborted) throw new Error('Export canceled');
@@ -596,10 +729,19 @@ async function runChunkedExport(
  * Runs one FFmpeg process. On exit 0 its problem lines (ffmpegWarnings.ts classifier) are appended to `runs` with
  * the run's inputs; on failure the error carries the last stderr lines.
  */
-function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgress, signal?: AbortSignal, onSpawn?: (c: ChildProcess) => void, runs?: FfmpegRunProblems[]): Promise<void> {
+function runFfmpeg(
+  args: string[],
+  durationSec: number,
+  onProgress?: ExportProgress,
+  signal?: AbortSignal,
+  onSpawn?: (c: ChildProcess) => void,
+  runs?: FfmpegRunProblems[],
+  runOpts?: { loglevel?: 'warning' | 'info'; captureStderr?: string[] },
+): Promise<void> {
   let bin: string;
   try { bin = resolveFfmpegPath(); } catch (e) { return Promise.reject(e); }
-  const full = adaptFfmpegArgs(['-progress', 'pipe:1', '-nostats', '-loglevel', 'warning', ...args], ffmpegMajorVersionSync(bin));
+  const level = runOpts?.loglevel ?? 'warning';
+  const full = adaptFfmpegArgs(['-progress', 'pipe:1', '-nostats', '-loglevel', level, ...args], ffmpegMajorVersionSync(bin));
   return new Promise<void>((resolve, reject) => {
     let child: ChildProcess;
     try {
@@ -615,14 +757,22 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
     let stdoutBuf = '';
     let canceled = false;
     let settled = false;
-    // Stall watchdog: some FFmpeg builds can spin forever (e.g. an AAC encoder bug in development builds). If neither
-    // the output position nor the output size moves for STALL_MS, stop FFmpeg and fail with a clear message.
+    // Stall watchdog (#179 section 5): tracks starting -> encoding -> finalizing -> exited so MP4 +faststart
+    // moov rewrites on large files get a file-size-scaled timeout instead of being killed at 120 s.
     let stalled = false;
-    const progressState = new Map<string, string>();
-    let lastProgressAt = Date.now();
+    let watch = createFfmpegWatch(Date.now(), durationSec);
     const stallMs = exportStallMs();
+    // Output file path is the last arg of the ffmpeg command (possibly `file:` prefixed).
+    const rawOutArg = args[args.length - 1] ?? '';
+    const partPathForSize = rawOutArg.startsWith('file:') ? rawOutArg.slice(5) : rawOutArg;
+    const partBytes = () => {
+      try { return partPathForSize ? fs.statSync(partPathForSize).size : 0; } catch { return 0; }
+    };
     const watchdog = setInterval(() => {
-      if (settled || Date.now() - lastProgressAt < stallMs) return;
+      if (settled) return;
+      const step = nextFfmpegWatch(watch, { type: 'tick', now: Date.now(), baseStallMs: stallMs, partBytes: partBytes() });
+      watch = step.state;
+      if (!step.stalled) return;
       stalled = true;
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
     }, Math.min(5000, Math.max(250, stallMs / 4)));
@@ -644,7 +794,12 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
       stderrBuf += chunk;
       const lines = stderrBuf.split(/\r?\n|\r/);
       stderrBuf = lines.pop() ?? '';
-      for (const l of lines) if (l.trim()) { stderrLines.push(l); if (stderrLines.length > 200) stderrLines.shift(); problems.push(l); }
+      for (const l of lines) if (l.trim()) {
+        stderrLines.push(l);
+        if (stderrLines.length > 200) stderrLines.shift();
+        runOpts?.captureStderr?.push(l);
+        problems.push(l);
+      }
     });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
@@ -652,33 +807,40 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
       const lines = stdoutBuf.split('\n');
       stdoutBuf = lines.pop() ?? '';
       for (const line of lines) {
-        const pk = /^(out_time_us|total_size)=(\S+)/.exec(line.trim());
-        if (pk) {
-          // Any movement of the output position or the output size counts as progress.
-          const prev = progressState.get(pk[1]);
-          if (prev !== pk[2]) { progressState.set(pk[1], pk[2]); lastProgressAt = Date.now(); }
-        }
-        const m = /^out_time_(us|ms)=(-?\d+)/.exec(line.trim());
-        if (m && durationSec > 0) {
+        const trimmed = line.trim();
+        const m = /^out_time_(us|ms)=(-?\d+)/.exec(trimmed);
+        if (m) {
           // ffmpeg <= 6.1 reports both keys in microseconds.
           const secs = Number(m[2]) / 1e6;
-          const p = Math.max(0, Math.min(0.999, secs / durationSec));
-          onProgress?.(p, `Encoding ${formatClock(secs)} / ${formatClock(durationSec)}`);
-        } else if (line.startsWith('progress=end')) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), outTimeSec: secs }).state;
+          if (durationSec > 0) {
+            const p = Math.max(0, Math.min(0.999, secs / durationSec));
+            onProgress?.(p, `Encoding ${formatClock(secs)} / ${formatClock(durationSec)}`);
+          }
+          continue;
+        }
+        const sz = /^total_size=(\d+)/.exec(trimmed);
+        if (sz) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), totalSize: Number(sz[1]) }).state;
+          continue;
+        }
+        if (trimmed.startsWith('progress=end')) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), ended: true }).state;
           onProgress?.(0.999, 'Finalizing');
         }
       }
     });
     child.on('error', (err) => {
-      if (settled) return; settled = true; cleanup();
+      if (settled) return; settled = true; watch = nextFfmpegWatch(watch, { type: 'exit' }).state; cleanup();
       reject(new Error(`Cannot start ffmpeg (${bin}): ${err.message}`));
     });
     child.on('close', (code, sig) => {
-      if (settled) return; settled = true; cleanup();
-      if (stderrBuf.trim()) { stderrLines.push(stderrBuf); problems.push(stderrBuf); }
+      if (settled) return; settled = true; watch = nextFfmpegWatch(watch, { type: 'exit' }).state; cleanup();
+      if (stderrBuf.trim()) { stderrLines.push(stderrBuf); runOpts?.captureStderr?.push(stderrBuf); problems.push(stderrBuf); }
       if (canceled) { reject(new Error('Export canceled')); return; }
       if (stalled) {
-        reject(new Error(`FFmpeg stopped making progress for ${Math.round(stallMs / 1000)} s and was stopped. `
+        const limitSec = Math.round(activeStallLimitMs(watch, stallMs, partBytes()) / 1000);
+        reject(new Error(`FFmpeg stopped making progress for ${limitSec} s and was stopped. `
           + 'This is usually an FFmpeg bug: try another FFmpeg release (development builds are not recommended) or a different audio bitrate.'));
         return;
       }
@@ -688,7 +850,8 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
         return;
       }
       const tail = stderrLines.slice(-30).join('\n');
-      reject(new Error(`ffmpeg exited with ${code !== null ? `code ${code}` : `signal ${sig}`}${tail ? `:\n${tail}` : ''}`));
+      const raw = `ffmpeg exited with ${code !== null ? `code ${code}` : `signal ${sig}`}${tail ? `:\n${tail}` : ''}`;
+      reject(new Error(isDiskFullError(raw) ? formatDiskSpaceError(raw, 'export') : raw));
     });
   });
 }

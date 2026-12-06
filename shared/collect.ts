@@ -161,7 +161,6 @@ const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 
 /** A name every supported OS accepts: no `<>:"/\|?*` or control characters, no trailing dot / space, no device name. */
 export function safeFileName(name: string): string {
-  // eslint-disable-next-line no-control-regex
   let s = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
   if (!s) s = '_';
   if (WINDOWS_RESERVED.test(s)) s = `_${s}`;

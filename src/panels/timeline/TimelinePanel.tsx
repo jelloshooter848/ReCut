@@ -128,6 +128,21 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
   const [drop, setDrop] = useState<Extract<DragPreview, { kind: 'drop' }> | null>(null);
   const [hasFocus, setHasFocus] = useState(false);
 
+  // Clear timelineFocus on unmount / sequence switch so remounting after opening a nested timeline
+  // never leaves timelineFocus stuck true (#179 section 14).
+  useEffect(() => () => { useStore.getState().setTimelineFocus(false); }, [seqId]);
+
+  // Close a timeline popover if its target clip / marker / track was deleted (so Undo never resurrects it, #179 section 14).
+  useEffect(() => {
+    if (!dialog || !seq) return;
+    const allTrackIds = new Set([...seq.videoTracks, ...seq.audioTracks].map((t) => t.id));
+    if (dialog.kind === 'marker' && !seq.markers.some((m) => m.id === dialog.markerId)) { setDialog(null); return; }
+    if (dialog.kind === 'renameTrack' && !allTrackIds.has(dialog.trackId)) { setDialog(null); return; }
+    if ((dialog.kind === 'props' || dialog.kind === 'rename' || dialog.kind === 'speed' || dialog.kind === 'tags') && !findClip(seq as unknown as Sequence, dialog.clipId)) {
+      setDialog(null);
+    }
+  }, [dialog, seq]);
+
   // ---- geometry -----------------------------------------------------------------------------
   useLayoutEffect(() => {
     const el = tracksColRef.current; const sc = areaRef.current; if (!el || !sc) return;
@@ -173,7 +188,7 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
   const syncOffsets = useMemo(() => {
     const tracks = [...(seq?.videoTracks ?? []), ...(seq?.audioTracks ?? [])];
     return (syncPrev.current = syncOffsetsByTrack(tracks, linkedSyncOffsets(tracks, fps), syncPrev.current));
-  }, [seq?.videoTracks, seq?.audioTracks, fps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [seq?.videoTracks, seq?.audioTracks, fps]);
   const media = useStore((s) => s.project.media);
   const isOffline = useCallback((clip: Clip) => { const m = media[clip.mediaId]; return !m || !!m.offline; }, [media]);
   const lookFor = useCallback((clip: Clip): FilterLook => (!filterOn ? 'none' : filterMatches(clip, filters) ? 'none' : filters.mode === 'solo' ? 'hide' : 'dim'), [filterOn, filters]);
@@ -454,6 +469,7 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
       })(),
       { label: clip.linkId ? 'Unlink' : 'Link', shortcut: 'Ctrl+L', disabled: !clip.linkId && sel.length < 2, onSelect: () => (clip.linkId ? st.unlinkSelected(seqId) : st.linkSelected(seqId)) },
       { label: 'Speed / Duration…', shortcut: getShortcutLabel('clip.speedDuration') || undefined, disabled: isNestedClip(clip), onSelect: () => setDialog({ kind: 'speed', clipId: clip.id }) },
+      { label: 'Normalize Loudness…', disabled: isNestedClip(clip) || track.locked, onSelect: () => { if (!sel.includes(clip.id)) st.select([clip.id]); runCommand('clip.normalizeLoudness'); } },
       // Nested sequences (Roadmap §8).
       { label: 'Make Compound Clip', disabled: track.locked, title: 'Moves the selected clips (and the clips linked to them) into a new timeline, replaced by one nested clip.',
         onSelect: () => { st.makeCompoundClip(seqId, sel.includes(clip.id) ? sel : [clip.id]); } },
@@ -750,7 +766,7 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
           <div className="tl-tracks-scroll" ref={scrollRef} onScroll={onVScroll}>
             <div
               ref={areaRef} className="tl-tracks-content" style={{ height: totalH }} onScroll={areaScroll.onScroll}
-              onPointerDown={drag.onPointerDown} onPointerMove={(e) => { drag.onPointerMove(e); onHover(e); if (!drag.dragging) updateRazorLine(e); }} onPointerUp={drag.onPointerUp} onPointerCancel={drag.onPointerUp}
+              onPointerDown={drag.onPointerDown} onPointerMove={(e) => { drag.onPointerMove(e); onHover(e); if (!drag.dragging) updateRazorLine(e); }} onPointerUp={drag.onPointerUp} onPointerCancel={drag.cancel} onLostPointerCapture={drag.cancel}
               onPointerLeave={() => { useTimelineUi.getState().setHoverFrame(null); if (razorLine) setRazorLine(null); }}
               onContextMenu={onContentContextMenu}
               onDragOver={onDragOver} onDragEnter={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}

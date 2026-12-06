@@ -23,6 +23,74 @@ interface WaveHeader { rate: number; duration: number; version: number }
 
 const inFlight = new Map<string, Promise<WaveformData>>();
 
+/**
+ * Bounded, cancellable concurrency limit for FFmpeg waveform decodes (#188).
+ * Matches the media lane concurrency (2) so opening a bin of long files never spawns unbounded FFmpeg processes.
+ */
+export const WAVEFORM_CONCURRENCY = 2;
+interface WaveQueueItem {
+  run: (signal: AbortSignal) => Promise<void>;
+  cancel: () => void;
+}
+let waveRunning = 0;
+const wavePending: WaveQueueItem[] = [];
+const waveActiveControllers = new Set<AbortController>();
+
+function scheduleWaveform<T>(fn: (signal: AbortSignal) => Promise<T>, externalSignal?: AbortSignal): Promise<T> {
+  if (externalSignal?.aborted) return Promise.reject(new Error('waveform canceled'));
+  return new Promise<T>((resolve, reject) => {
+    const item: WaveQueueItem = {
+      run: async (signal) => {
+        try {
+          resolve(await fn(signal));
+        } catch (e) {
+          reject(e);
+        }
+      },
+      cancel: () => reject(new Error('waveform canceled')),
+    };
+    const onExternalAbort = () => {
+      const idx = wavePending.indexOf(item);
+      if (idx >= 0) {
+        wavePending.splice(idx, 1);
+        item.cancel();
+      }
+    };
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+    wavePending.push(item);
+    pumpWaveforms(externalSignal);
+  });
+}
+
+function pumpWaveforms(externalSignal?: AbortSignal): void {
+  while (waveRunning < WAVEFORM_CONCURRENCY && wavePending.length > 0) {
+    const next = wavePending.shift()!;
+    waveRunning++;
+    const ac = new AbortController();
+    waveActiveControllers.add(ac);
+    const forwardAbort = () => ac.abort();
+    externalSignal?.addEventListener('abort', forwardAbort, { once: true });
+    void next.run(ac.signal).finally(() => {
+      externalSignal?.removeEventListener('abort', forwardAbort);
+      waveActiveControllers.delete(ac);
+      waveRunning--;
+      pumpWaveforms();
+    });
+  }
+}
+
+/** Cancel all queued and running waveform decodes (called on shutdown, #188). */
+export function cancelAllWaveforms(): void {
+  const queued = wavePending.splice(0);
+  for (const item of queued) item.cancel();
+  for (const ac of waveActiveControllers) ac.abort();
+}
+
+/** Current active/queued waveform decode counts (for unit tests and diagnostics). */
+export function waveformQueueStats(): { running: number; pending: number } {
+  return { running: waveRunning, pending: wavePending.length };
+}
+
 export function waveformCachePaths(key: string): { pk: string; json: string } {
   const dir = cacheSubdir('waves');
   return { pk: path.join(dir, `${key}.pk`), json: path.join(dir, `${key}.json`) };
@@ -110,7 +178,7 @@ export function getWaveform(filePath: string, key: string, opts: WaveformOptions
       const old = await readLegacy(cacheId, opts.streamIndex !== undefined ? `${opts.legacyKey}_s${opts.streamIndex}` : opts.legacyKey);
       if (old) return old;
     }
-    const data = await computeWaveform(filePath, opts);
+    const data = await scheduleWaveform((sig) => computeWaveform(filePath, { ...opts, signal: sig }), opts.signal);
     await writeCached(cacheId, data);
     return data;
   })().finally(() => { inFlight.delete(cacheId); });

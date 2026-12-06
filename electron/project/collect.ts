@@ -231,6 +231,9 @@ export async function runCollect(prep: PreparedCollect, ctx: JobRunContext, deps
     ctx.setProgress(1, 'Writing the project file');
     rewriteCollectedProject(project, plan, (rel) => path.join(folder, ...rel.split('/')));
     await atomicWriteFile(projectFile, serializeProject(project), { backup: false });
+    // Commit point (#179 section 16): once the collected project file is written, the folder is complete;
+    // ignore any late cancel instead of reporting a finished folder as canceled.
+    ctx.commit?.();
     await fsp.rm(marker, { force: true });
     return { folder, projectFile, files: plan.entries.length, bytes: plan.totalBytes, missing: plan.missing };
   } catch (err) {

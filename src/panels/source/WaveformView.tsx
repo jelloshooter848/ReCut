@@ -33,7 +33,7 @@ export function WaveformView({ media, duration, time, inPoint, outPoint }: Wavef
     const hit = waves.peek(media.path, stream);
     if (hit) { setData(hit); return; }
     setData(undefined);
-    waves.get(media.path, media.id, stream).then((d) => { if (!alive) return; setData(d); if (!d) setFailed(true); });
+    void waves.get(media.path, media.id, stream).then((d) => { if (!alive) return; setData(d); if (!d) setFailed(true); }).catch(() => { if (alive) setFailed(true); });
     return () => { alive = false; };
   }, [media.path, media.id, media.waveformStatus, stream]);
 

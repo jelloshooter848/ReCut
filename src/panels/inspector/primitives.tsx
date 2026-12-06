@@ -43,8 +43,17 @@ export function Section({ id, title, badge, actions, defaultCollapsed = false, c
   const Chev = isCollapsed ? ChevronRight : ChevronDown;
   return (
     <div className="insp-section" data-section={id} data-collapsed={isCollapsed ? '1' : '0'}>
-      <div className="insp-section-h" role="button" aria-expanded={!isCollapsed} title={isCollapsed ? 'Expand' : 'Collapse'}
-        onClick={() => setSectionCollapsed(id, !isCollapsed)}>
+      <div
+        className="insp-section-h" role="button" tabIndex={0} aria-expanded={!isCollapsed} title={isCollapsed ? 'Expand' : 'Collapse'}
+        onClick={() => setSectionCollapsed(id, !isCollapsed)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setSectionCollapsed(id, !isCollapsed);
+          }
+        }}
+      >
         <Chev className="chev" />
         <span className="insp-section-title">{title}</span>
         {badge !== undefined && badge !== null ? <span className="insp-section-badge">{badge}</span> : null}
@@ -116,7 +125,14 @@ export function Value({ children, copy, onClick, title, dim, className = '', tes
       className={['insp-val', copy ? 'copy' : '', onClick ? 'link' : '', dim ? 'dim' : '', wrap ? 'wrap' : '', className].filter(Boolean).join(' ')}
       title={title ?? (copy ? 'Click to copy' : undefined)}
       role={clickable ? 'button' : undefined}
+      tabIndex={clickable ? 0 : undefined}
       onClick={clickable ? () => { if (onClick) onClick(); else if (copy) copyText(copy); } : undefined}
+      onKeyDown={clickable ? (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (onClick) onClick(); else if (copy) copyText(copy);
+        }
+      } : undefined}
     >
       <span className="insp-val-text">{children}</span>
       {copy && !onClick ? <Copy /> : null}
@@ -140,6 +156,7 @@ export function Range({ a, b, copy = true, dim, testId }: { a: string; b: string
  */
 export function transient(recipe: Recipe): void { useStore.getState().updateTransient(recipe); }
 export function finish(label: string): void { useStore.getState().endTransaction(label); }
+export function abortTransient(): void { useStore.getState().cancelTransaction(); }
 
 // ------------------------------------------------------------------ formatting helpers
 export const MIXED = '—';

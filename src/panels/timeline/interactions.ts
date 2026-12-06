@@ -117,7 +117,10 @@ export interface TimelineDrag {
 export function useTimelineDrag(ctxRef: React.MutableRefObject<InteractionCtx>, suppressFlip: React.MutableRefObject<boolean>): TimelineDrag {
   const active = useRef<Active | null>(null);
   const lastClipDown = useRef<{ clipId: ID; at: number; x: number; y: number } | null>(null);
-  const [preview, setPreview] = useState<DragPreview | null>(null);
+  const [preview, setPreviewState] = useState<DragPreview | null>(null);
+  // Keep previewRef updated synchronously with every move so a fast pointerup never reads a stale render (#179 section 13).
+  const previewRef = useRef<DragPreview | null>(null);
+  const setPreview = (next: DragPreview | null) => { previewRef.current = next; setPreviewState(next); };
   const [dragging, setDragging] = useState(false);
 
   const seqOf = () => { const st = useStore.getState(); return st.project.sequences[ctxRef.current.seqId] ?? null; };
@@ -300,6 +303,11 @@ export function useTimelineDrag(ctxRef: React.MutableRefObject<InteractionCtx>, 
 
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const a = active.current; if (!a) return;
+    if (e.buttons === 0) {
+      try { a.el.releasePointerCapture(a.pointerId); } catch { /* ignore */ }
+      finish();
+      return;
+    }
     const ctx = ctxRef.current;
     const seq = seqOf(); if (!seq) return;
     const d = a.drag;
@@ -470,10 +478,6 @@ export function useTimelineDrag(ctxRef: React.MutableRefObject<InteractionCtx>, 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // keep the latest preview reachable from pointer-up without re-creating callbacks
-  const previewRef = useRef<DragPreview | null>(null);
-  previewRef.current = preview;
 
   const cancel = useCallback(() => { if (active.current) { const a = active.current; try { a.el.releasePointerCapture(a.pointerId); } catch { /* ignore */ } } finish(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

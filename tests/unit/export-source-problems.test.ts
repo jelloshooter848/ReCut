@@ -180,6 +180,14 @@ describe('export with damaged sources', () => {
     expect(sourceWarnings(res.warnings, 'good.mkv')).toEqual([]);
   }, 60000);
 
+  it('a truncated MKV read up to just before its cut: FFmpeg reading ahead into the cut is not a warning (#198)', async () => {
+    // The data ends at about 4.96 s; the export reads 0..4.5 s (-t 4.75), so FFmpeg's demuxer thread usually reaches
+    // the cut and prints "File ended prematurely". The source end check shows the data covers the part read.
+    const res = await runExport(req(sequenceOf([[truncMkv, 0, 4.5]])));
+    expect(Math.abs(await outDuration(res.outputPath) - 4.5)).toBeLessThan(0.1);
+    expect(sourceWarnings(res.warnings, 'trunc.mkv')).toEqual([]);
+  }, 60000);
+
   it('chunked export: the warning still appears', async () => {
     const res = await runExport(req(sequenceOf([[good, 0, 2], [truncMkv, 3, 4], [good, 2, 2]])), undefined, undefined, { chunked: true, maxSegmentsPerChunk: 2, maxAudioSegmentsPerChunk: 2 });
     expect(res.chunks).toBeGreaterThan(1);

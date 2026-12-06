@@ -9,7 +9,7 @@
  */
 import { spawn } from 'node:child_process';
 import { getFfprobePath, ffmpegFileArg } from '../media/ffmpeg';
-import { packetDataEnd, SOURCE_END_TOLERANCE_SEC, type SourceEndCheck, type SourceEndResult } from './ffmpegWarnings';
+import { coveredSourcePaths, packetDataEnd, SOURCE_END_TOLERANCE_SEC, type SourceEndCheck, type SourceEndReport, type SourceEndResult } from './ffmpegWarnings';
 
 /** Seconds before the needed end the window starts at. */
 const WINDOW_SEC = 3;
@@ -65,22 +65,27 @@ async function streamDataEnd(bin: string, c: SourceEndCheck, signal?: AbortSigna
 
 /**
  * Runs `checks` (planSourceEndChecks) and returns the streams whose data ends more than SOURCE_END_TOLERANCE_SEC
- * before the point the export reads to. Best effort: no ffprobe, a failed or timed-out probe, or a cancel just
- * skips that stream (never fails the export).
+ * before the point the export reads to (`ends`), and the files whose every checked stream was measured to have data
+ * up to that point (`covered`, used to drop FFmpeg's read-ahead truncation messages, #198). Best effort: no ffprobe,
+ * a failed or timed-out probe, or a cancel just skips that stream (never fails the export); a skipped stream is in
+ * neither list and keeps its file out of `covered`.
  */
-export async function checkSourceEnds(checks: SourceEndCheck[], signal?: AbortSignal): Promise<SourceEndResult[]> {
+export async function checkSourceEnds(checks: SourceEndCheck[], signal?: AbortSignal): Promise<SourceEndReport> {
   const bin = getFfprobePath();
-  if (!bin || !checks.length) return [];
-  const results: (SourceEndResult | null)[] = new Array(checks.length).fill(null);
+  if (!bin || !checks.length) return { ends: [], covered: [] };
+  const dataEnds: (number | null)[] = new Array(checks.length).fill(null);
   let next = 0;
   const worker = async () => {
     while (next < checks.length && !signal?.aborted) {
       const i = next++;
-      const c = checks[i];
-      const end = await streamDataEnd(bin, c, signal);
-      if (end !== null && end < c.needEnd - SOURCE_END_TOLERANCE_SEC) results[i] = { check: c, dataEnd: Math.max(0, end) };
+      dataEnds[i] = await streamDataEnd(bin, checks[i], signal);
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, checks.length) }, worker));
-  return results.filter((r): r is SourceEndResult => r !== null);
+  const ends: SourceEndResult[] = [];
+  checks.forEach((c, i) => {
+    const end = dataEnds[i];
+    if (end !== null && end < c.needEnd - SOURCE_END_TOLERANCE_SEC) ends.push({ check: c, dataEnd: Math.max(0, end) });
+  });
+  return { ends, covered: coveredSourcePaths(checks, dataEnds) };
 }

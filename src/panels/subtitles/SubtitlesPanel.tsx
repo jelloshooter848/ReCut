@@ -14,18 +14,33 @@ const ROW_H = 64;
 
 function CueText({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
   const [local, setLocal] = useState(value);
+  const closingOutcome = useRef<'commit' | 'cancel' | null>(null);
   useEffect(() => { setLocal(value); }, [value]);
-  const commit = () => { if (local !== value) onCommit(local); };
+  const commit = (v: string) => { if (v !== value) onCommit(v); };
   return (
     <textarea
-      className="input st-text" value={local} spellCheck={false} data-testid="subtitle-cue-text"
+      className="input st-text" value={local} spellCheck={false} data-testid="subtitle-cue-text" data-dialog-escape="local"
       onChange={(e) => setLocal(e.target.value)}
-      onBlur={commit}
+      onFocus={() => { closingOutcome.current = null; }}
+      onBlur={(e) => {
+        const outcome = closingOutcome.current;
+        closingOutcome.current = null;
+        if (outcome === null) commit(e.currentTarget.value);
+      }}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(); e.currentTarget.blur(); }
-        else if (e.key === 'Escape') { setLocal(value); e.currentTarget.blur(); }
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          closingOutcome.current = 'commit';
+          commit(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          closingOutcome.current = 'cancel';
+          setLocal(value);
+          e.currentTarget.blur();
+        }
       }}
     />
   );
