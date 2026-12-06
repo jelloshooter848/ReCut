@@ -167,6 +167,8 @@ reset to its empty template once per stable release: the final release-prep PR r
   ([#193](https://github.com/jelloshooter848/ReCut/issues/193)).
 - Fixed a React Rules of Hooks violation in `AudioSection` (`ClipInspector`)
   ([#194](https://github.com/jelloshooter848/ReCut/issues/194)).
+- Export no longer sometimes warns that a cut-short source "may be silent or frozen" when the export only uses a part
+  of it before the cut ([#198](https://github.com/jelloshooter848/ReCut/issues/198)).
 
 ### Known issues
 
@@ -491,3 +493,7 @@ Test on a `dev` build (`npm run dev` on `dev`). Tick an item when it behaves as 
 
 - [ ] Verify multi-stream audio playback and switching still work on Electron 45 (both direct originals and all-stream proxies).
 - [ ] Tab to Inspector section headers, `TimecodeField`, `NumberField`, and `Splitter` → all operate by keyboard; closing a context menu restores focus and `ArrowLeft` closes a submenu.
+
+### #198 No false warning for a cut-short source used before its cut
+
+- [ ] Cut an MKV to half its size (for example with `head -c`), put only its first few seconds (ending about half a second before the cut) on the timeline and export a few times → never a "may be silent or frozen" warning for it; a clip that runs past the cut still warns that the file ends early.
