@@ -380,9 +380,9 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
     // FFmpeg exits 0 when a source ends early or has damaged data and the graph pads the clip: check where each
     // source's data really ends (best effort), then turn that and FFmpeg's problem lines into warnings.
     onProgress?.(0.999, 'Checking the sources');
-    const ends = await checkSourceEnds(planSourceEndChecks(graphs, req.media), signal);
+    const sourceEnds = await checkSourceEnds(planSourceEndChecks(graphs, req.media), signal);
     if (signal?.aborted) throw new Error('Export canceled');
-    const sourceWarnings = exportSourceWarnings(ffmpegRuns, ends, req.media);
+    const sourceWarnings = exportSourceWarnings(ffmpegRuns, sourceEnds.ends, req.media, sourceEnds.covered);
 
     // ffmpeg wrote into the files reserved above; never move anything else onto an output.
     for (let i = 0; i < parts.length; i++) {
