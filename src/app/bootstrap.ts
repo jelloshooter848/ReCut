@@ -68,10 +68,18 @@ export const menuCommandMap: Record<string, string> = {
   'help.checkForUpdates': 'help.checkForUpdates',
 };
 
+const MENU_ALLOWED_IN_MODAL = new Set<string>([
+  COMMAND_IDS.save, COMMAND_IDS.saveAs, 'help.about', 'help.checkForUpdates',
+]);
+
 /** Dispatch a menu command string. Returns true when a command ran. */
 export function dispatchMenuCommand(command: string): boolean {
   const id = menuCommandMap[command] ?? command;
   if (!getCommand(id)) { console.warn(`[menu] no command for '${command}'`); return false; }
+  // Respect open modal dialogs the same way keyboard shortcuts do (#179 section 14).
+  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]') && !MENU_ALLOWED_IN_MODAL.has(id)) {
+    return false;
+  }
   return runCommand(id);
 }
 

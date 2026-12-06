@@ -156,6 +156,7 @@ export function Range({ a, b, copy = true, dim, testId }: { a: string; b: string
  */
 export function transient(recipe: Recipe): void { useStore.getState().updateTransient(recipe); }
 export function finish(label: string): void { useStore.getState().endTransaction(label); }
+export function abortTransient(): void { useStore.getState().cancelTransaction(); }
 
 // ------------------------------------------------------------------ formatting helpers
 export const MIXED = '—';

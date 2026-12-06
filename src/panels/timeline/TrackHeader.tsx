@@ -27,6 +27,21 @@ export const TrackHeader = memo(function TrackHeader({ seqId, track, top, height
   useEffect(() => { if (editing) { inputRef.current?.focus(); inputRef.current?.select(); } }, [editing]);
   useEffect(() => { setName(track.name); }, [track.name]);
 
+  const abortResize = () => {
+    if (!resize.current) return;
+    resize.current = null;
+    document.body.classList.remove('resizing-v');
+    useTimelineUi.getState().setLiveHeight(track.id, null);
+  };
+  // Never leak body.resizing-v or liveHeights if the track unmounts mid-resize (#179 section 13).
+  useEffect(() => () => {
+    if (resize.current) {
+      resize.current = null;
+      document.body.classList.remove('resizing-v');
+      useTimelineUi.getState().setLiveHeight(track.id, null);
+    }
+  }, [track.id]);
+
   const flags = (patch: Parameters<ReturnType<typeof useStore.getState>['setTrackFlags']>[2]) => useStore.getState().setTrackFlags(seqId, track.id, patch);
   const isAudio = track.kind === 'audio';
   const label = `${isAudio ? 'A' : 'V'}${number}`;
@@ -104,12 +119,13 @@ export const TrackHeader = memo(function TrackHeader({ seqId, track, top, height
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.preventDefault(); e.stopPropagation();
-          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
           resize.current = { startY: e.clientY, startH: track.height, pointerId: e.pointerId };
           document.body.classList.add('resizing-v');
         }}
         onPointerMove={(e) => {
           const r = resize.current; if (!r) return;
+          if (e.buttons === 0) { abortResize(); return; }
           const h = Math.max(MIN_TRACK_HEIGHT, Math.min(MAX_TRACK_HEIGHT, Math.round(r.startH + e.clientY - r.startY)));
           useTimelineUi.getState().setLiveHeight(track.id, h);
         }}
@@ -122,6 +138,8 @@ export const TrackHeader = memo(function TrackHeader({ seqId, track, top, height
           useTimelineUi.getState().setLiveHeight(track.id, null);
           if (h !== track.height) flags({ height: h });
         }}
+        onPointerCancel={abortResize}
+        onLostPointerCapture={abortResize}
         onDoubleClick={() => flags({ height: isAudio ? 48 : 64 })}
       />
     </div>

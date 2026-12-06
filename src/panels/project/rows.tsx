@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useEffect, useRef } from 'react';
 import { previewPlayable, previewReason } from '@/playback/mediaSource';
 import {
   ChevronDown, ChevronRight, Clapperboard, FileQuestion, FileText, Film, Folder, FolderOpen, Image as ImageIcon, Layers, Library, ListVideo, Music, Tv, Unlink,
@@ -74,10 +74,16 @@ export function Thumb({ media, time, className = '' }: { media: MediaItem; time:
 }
 
 function RenameField({ value, onCommit, onCancel }: { value: string; onCommit: (v: string) => void; onCancel: () => void }) {
+  const doneRef = useRef(false);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  // If VirtualList unmounts the input while scrolling away, clear renamingKey so panel keyboard stays alive (#179 section 14).
+  useEffect(() => () => { if (!doneRef.current) cancelRef.current(); }, []);
   return (
     <TextField className="pp-rename" size="sm" value={value} onChange={() => { /* local */ }} commitOnBlur selectOnFocus autoFocus
-      onCommit={(v) => { const t = v.trim(); if (t && t !== value) onCommit(t); else onCancel(); }}
-      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onCancel(); }}
+      onCommit={(v) => { doneRef.current = true; const t = v.trim(); if (t && t !== value) onCommit(t); else onCancel(); }}
+      onCancel={() => { doneRef.current = true; onCancel(); }}
+      onKeyDown={(e) => { e.stopPropagation(); }}
       onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} data-testid="rename-field" />
   );
 }

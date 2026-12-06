@@ -155,10 +155,10 @@ export interface StoreActions {
   setView(seqId: ID, patch: ViewPatch): void;
   /** Run `fn`; every commit inside it becomes one undo step named `label` (#143). Nested batches join the outer one. */
   batch<T>(label: string, fn: () => T): T;
-  beginTransaction(): void;
-  updateTransient(recipe: Recipe): void;
-  endTransaction(label: string): boolean;
-  cancelTransaction(): void;
+  beginTransaction(owner?: symbol): void;
+  updateTransient(recipe: Recipe, owner?: symbol): void;
+  endTransaction(label: string, owner?: symbol): boolean;
+  cancelTransaction(owner?: symbol): void;
 
   // ---- project ----
   newProject(name?: string): void;

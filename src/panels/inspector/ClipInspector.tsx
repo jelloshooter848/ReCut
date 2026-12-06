@@ -18,7 +18,7 @@ import { clipChannelProxy, resolveAudioStream } from '@/playback/mediaSource';
 import { channelProxyJobId, rebuildChannelProxy } from '@/app/channelProxies';
 import { useJobsStore } from '@/app/jobsStore';
 import { Button, ColorSwatchPicker, IconButton, NumberField, Select, Slider, TagInput, TextField, Toggle, labelColorHex } from '@/components/ui';
-import { MIXED, Range, Row, Section, Value, allSame, audioStreamOptions, copyText, finish, framesLabel, openInFolder, secondsLabel, tc, transient } from './primitives';
+import { MIXED, Range, Row, Section, Value, abortTransient, allSame, audioStreamOptions, copyText, finish, framesLabel, openInFolder, secondsLabel, tc, transient } from './primitives';
 import { clipFrameAt, evaluateClipProperty, hasKeyframes, KEYFRAME_GROUPS, setClipKeyframes, transformAt, writeClipProperty, type KeyframeGroup, type KeyProp } from '@shared/keyframes';
 import { groupAnimated, KeyframeBar, KeyframeButton, playheadNow } from './KeyframeControls';
 
@@ -46,7 +46,7 @@ interface NFProps {
 function NF({ value, mixed, onChange, onCommit, min, max, step = 1, precision = 0, unit, signed, def, title, fixed }: NFProps) {
   const fmt = (v: number) => (mixed ? MIXED : `${signed && v > 0 ? '+' : ''}${v.toFixed(precision)}`);
   return (
-    <NumberField value={value} onChange={onChange} onCommit={onCommit} min={min} max={max} step={step} precision={precision} unit={unit}
+    <NumberField value={value} onChange={onChange} onCommit={onCommit} onAbort={abortTransient} min={min} max={max} step={step} precision={precision} unit={unit}
       defaultValue={def} format={fmt} title={title ?? SCRUB_HINT} className={fixed ? 'insp-nf-fixed' : ''} />
   );
 }
@@ -277,7 +277,7 @@ function VideoSection({ seqId, clips }: { seqId: ID; clips: Clip[] }) {
           onChange={(v) => set((t) => { t.rotation = v; })} onCommit={commit} />
       </Row>
       <Row label="Opacity" prop="opacity" onReset={() => resetGroup('opacity', (t) => { t.opacity = 1; })} canReset={changed((t) => t.opacity, 1) || groupAnimated(clips, 'opacity')}>
-        <Slider value={t0.opacity} min={0} max={1} step={0.01} defaultValue={1} title="Opacity" onChange={(v) => setProp('opacity', v)} onCommit={commit} />
+        <Slider value={t0.opacity} min={0} max={1} step={0.01} defaultValue={1} title="Opacity" onChange={(v) => setProp('opacity', v)} onCommit={commit} onAbort={abortTransient} />
         <NF value={Math.round(t0.opacity * 100)} mixed={!same((t) => t.opacity)} unit="%" min={0} max={100} def={100} fixed
           onChange={(v) => setProp('opacity', v / 100)} onCommit={commit} />
         {kfButton('opacity')}
@@ -363,7 +363,7 @@ function AudioSection({ seqId, fps, targets, selectedIds }: { seqId: ID; fps: Ra
           onChange={(v) => set((a) => { a.gain = v; })} onCommit={commit} />
       </Row>
       <Row label="Level" prop="volume" onReset={() => reset((a) => { a.volume = 1; delete a.keyframes; })} canReset={targets.some((c) => c.audio.volume !== 1) || levelAnimated} title="Clip level 0–200%">
-        <Slider value={level0} min={0} max={2} step={0.01} defaultValue={1} onChange={setLevel} onCommit={commit} />
+        <Slider value={level0} min={0} max={2} step={0.01} defaultValue={1} onChange={setLevel} onCommit={commit} onAbort={abortTransient} />
         <NF value={Math.round(level0 * 100)} mixed={!allSame(targets, levelOf)} unit="%" min={0} max={200} def={100} fixed
           onChange={(v) => setLevel(v / 100)} onCommit={commit} />
         <KeyframeButton seqId={seqId} clips={targets} group="volume" playhead={playhead} />

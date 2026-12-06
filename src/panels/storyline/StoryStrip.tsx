@@ -217,6 +217,7 @@ export function StoryStrip({ seq, zoom, onZoomChange, palette, filters, snapping
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = drag.current; if (!d) return;
+    if (e.buttons === 0) { onPointerCancel(); return; }
     const dx = e.clientX - d.startX;
     if (!d.moved && Math.abs(dx) < 3) return;
     d.moved = true;
@@ -280,6 +281,12 @@ export function StoryStrip({ seq, zoom, onZoomChange, palette, filters, snapping
     if (d.transaction) useStore.getState().cancelTransaction();
     setPreview(null);
   };
+
+  // Cancel any open story-block drag transaction on unmount (e.g. Shift+4 workspace switch, #179 section 2).
+  useEffect(() => () => {
+    if (drag.current?.transaction) useStore.getState().cancelTransaction();
+    drag.current = null;
+  }, []);
 
   const blockMenu = (b: StoryBlock): MenuItem[] => {
     const st = useStore.getState();

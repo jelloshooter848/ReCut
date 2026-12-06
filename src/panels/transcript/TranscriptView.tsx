@@ -6,6 +6,10 @@ import { Button, EmptyState, IconButton, Select } from '@/components/ui';
 import { formatClock } from '../../../shared/time';
 import { setClipDrag } from '@/app/dnd';
 import { insertAtPlayhead, sourceTimecode } from './shared';
+import {
+  EMPTY_TRANSCRIPT_SELECTION, nextTranscriptSelection, resolveAnchorIndex, resolveSpan,
+  type TranscriptSelection,
+} from './transcriptSelection';
 
 /** Index of the cue active at `time` (last cue whose start <= time and end > time), or -1. */
 export function cueIndexAt(cues: SubtitleCue[], time: number): number {
@@ -48,9 +52,8 @@ export function TranscriptView({ active }: { active: boolean }) {
   const cues = track?.cues ?? [];
 
   const [follow, setFollow] = useState(true);
-  const [anchor, setAnchor] = useState<number | null>(null);
-  const [range, setRange] = useState<[number, number] | null>(null);
-  useEffect(() => { setAnchor(null); setRange(null); }, [mediaId, track?.id]);
+  const [selection, setSelection] = useState<TranscriptSelection>(EMPTY_TRANSCRIPT_SELECTION);
+  useEffect(() => { setSelection(EMPTY_TRANSCRIPT_SELECTION); }, [mediaId, track?.id]);
 
   const current = useMemo(() => cueIndexAt(cues, time), [cues, time]);
   const listRef = useRef<HTMLDivElement>(null);
@@ -68,12 +71,15 @@ export function TranscriptView({ active }: { active: boolean }) {
   }, [mediaId]);
 
   const onLineClick = (i: number, e: React.MouseEvent) => {
-    if (e.shiftKey && anchor !== null) { setRange([Math.min(anchor, i), Math.max(anchor, i)]); return; }
-    setAnchor(i); setRange(null);
-    seek(cues[i]);
+    const cue = cues[i];
+    if (!cue) return;
+    const next = nextTranscriptSelection(selection, cues, { type: 'click', cueId: cue.id, shift: e.shiftKey });
+    setSelection(next);
+    if (!e.shiftKey || !next.spanCueIds) seek(cue);
   };
 
-  const span = range ? { start: cues[range[0]].start, end: cues[range[1]].end } : null;
+  const span = useMemo(() => resolveSpan(cues, selection), [cues, selection]);
+  const anchorIdx = useMemo(() => resolveAnchorIndex(cues, selection), [cues, selection]);
   const markInOut = () => {
     if (!span || !mediaId) return;
     const st = useStore.getState();
@@ -101,25 +107,25 @@ export function TranscriptView({ active }: { active: boolean }) {
         ) : <span className="text-faint text-sm nowrap">{cues.length} lines</span>}
         <IconButton size="sm" icon={LocateFixed} label="Follow playhead" toggled={follow} onClick={() => setFollow((v) => !v)} />
       </div>
-      {range ? (
+      {span ? (
         <div className="tr-bar tr-selbar">
-          <span className="text-sm nowrap">{range[1] - range[0] + 1} lines · {formatClock(span!.start, true)} – {formatClock(span!.end, true)}</span>
+          <span className="text-sm nowrap">{span.count} lines · {formatClock(span.start, true)} – {formatClock(span.end, true)}</span>
           <span className="ml-auto" />
           <Button size="sm" icon={Brackets} onClick={markInOut} title="Set Source in/out to the selected span">Mark In/Out</Button>
           <Button size="sm" icon={ArrowDownToLine} onClick={insertSelection} title="Insert the selected span at the playhead">Insert</Button>
-          <IconButton size="sm" icon={X} label="Clear selection" onClick={() => setRange(null)} />
+          <IconButton size="sm" icon={X} label="Clear selection" onClick={() => setSelection((s) => nextTranscriptSelection(s, cues, { type: 'clearSpan' }))} />
         </div>
       ) : null}
       <div className="tr-lines grow scroll-y" ref={listRef} data-testid="transcript-lines">
         {cues.map((c, i) => {
-          const inRange = range ? i >= range[0] && i <= range[1] : i === anchor;
+          const inRange = span ? i >= span.startIndex && i <= span.endIndex : i === anchorIdx;
           return (
             <div key={c.id} data-index={i}
               className={['tr-line', i === current ? 'current' : '', inRange ? 'selected' : ''].filter(Boolean).join(' ')}
               onClick={(e) => onLineClick(i, e)}
               draggable
               onDragStart={(ev) => {
-                const s = range && inRange ? span! : { start: c.start, end: c.end };
+                const s = span && inRange ? span : { start: c.start, end: c.end };
                 setClipDrag(ev.dataTransfer, { mediaId, in: s.start, out: s.end, name: c.text.replace(/\s+/g, ' ').slice(0, 60), origin: 'transcript' });
               }}
             >

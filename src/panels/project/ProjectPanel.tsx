@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, FolderPlus, Import, Layers as LayersIcon, LayoutGrid, List } from 'lucide-react';
 import type { ID, Project, Sequence } from '@shared/model';
 import { Button, EmptyState, IconButton, SearchField, Select, Toggle, useContextMenu } from '@/components/ui';
+import { reconcileEdit } from '@/components/ui/reconcileEdit';
 import { toast } from '@/components/ui/toastStore';
 import { pathOfDroppedFile, setClipDrag, SEQUENCE_DND_TYPE, type ClipDragPayload } from '@/app/dnd';
 import { requestOpenProject } from '@/app/project';
@@ -118,6 +119,13 @@ export function ProjectPanel(_props: PanelProps) {
   const selectedRef = useRef(selected); selectedRef.current = selected;
   const selSeqRef = useRef(selSeqIds); selSeqRef.current = selSeqIds;
   const stateRef = useRef({ dialog, renamingKey, selectedBinId }); stateRef.current = { dialog, renamingKey, selectedBinId };
+
+  // End inline rename if the row disappears due to filtering or deletion (#179 section 14).
+  useEffect(() => {
+    if (!renamingKey) return;
+    const next = reconcileEdit(renamingKey, navRows.map((r) => r.key));
+    if (next !== renamingKey) setRenamingKey(next);
+  }, [navRows, renamingKey]);
 
   useEffect(() => {
     const el = rootRef.current; if (!el) return;
