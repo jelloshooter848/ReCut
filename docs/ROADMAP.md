@@ -498,7 +498,7 @@ checksum-verified jellyfin-ffmpeg build of the same release (`macarm64-gpl` / `m
 `FFMPEG-LICENSE.txt` / `FFMPEG-BUILD.txt` (`scripts/mac/get-ffmpeg.sh --arch`) and speech-to-text engine (Metal on
 arm64; CPU-only with CPU-variant kernels on x64, `scripts/mac/get-whisper.sh --arch`), no universal binary, hardened
 runtime with only the `allow-jit` entitlement, and the blocking `macos` (a matrix over arm64 and x64, both on
-`macos-14`; the x64 leg runs under Rosetta 2, never on Intel hardware) and `macos-e2e` (arm64 only) jobs in
+`macos-15`; the x64 leg runs under Rosetta 2, never on Intel hardware) and `macos-e2e` (arm64 only) jobs in
 `.github/workflows/windows.yml` (unit tests, dmg, per-binary signature and architecture checks, smoke test of the app
 in the mounted dmg; artifacts `ReCut-macos-arm64` and `ReCut-macos-x64`; Developer ID signing and notarization of
 both with the five secrets of `docs/MACOS-SIGNING.md`, which a release run requires, ad-hoc signed test builds

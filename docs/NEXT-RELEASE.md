@@ -195,6 +195,8 @@ reset to its empty template once per stable release: the final release-prep PR r
   ([#185](https://github.com/jelloshooter848/ReCut/issues/185)).
 - Updated `docs/LIMITATIONS.md`, `README.md`, `docs/ARCHITECTURE.md`, and `docs/RELEASING.md` to match the app
   ([#195](https://github.com/jelloshooter848/ReCut/issues/195)).
+- The macOS CI jobs (both dmgs and the macOS end-to-end tests) run on `macos-15`: GitHub retired the `macos-14` runner
+  on 2 November 2026, and every macOS gate failed before it started.
 
 ## QA checklist
 
