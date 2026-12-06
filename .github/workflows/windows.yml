@@ -666,6 +666,17 @@ jobs:
       - name: QA attack suite (vitest)
         run: npx vitest run -c tests/attack-qa/vitest.config.ts
 
+      # Dependency advisories (#184): includes devDependencies so Electron and build-tool advisories stay visible.
+      - name: Dependency audit (including devDependencies)
+        run: |
+          {
+            echo '### npm audit (all dependencies)'
+            echo '```'
+            npm audit --audit-level=moderate || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          npm audit --audit-level=moderate || true
+
       - run: npm run build
       - name: End-to-end tests (xvfb)
         run: xvfb-run -a npx playwright test -c tests/e2e/playwright.config.ts

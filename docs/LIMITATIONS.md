@@ -1,6 +1,6 @@
 # Known limitations
 
-This page describes ReCut 0.8.2 as of 9 October 2026. Every item was checked against the code. Items marked **bug** are
+This page describes the current development build of ReCut. Every item was checked against the code. Items marked **bug** are
 defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.md)).
 
 ## Editing and effects
@@ -67,8 +67,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
 
 ## Audio
 
-- **No mixer, panning or per-track meters.** You get clip gain, level and fades, track volume, mute and solo, and one
-  stereo peak meter on the Program monitor. The **Audio** workspace is only a different layout of the same panels.
+- **No mixer, panning or per-track meters.** You get clip gain, **Normalize Loudness…** (EBU R128 per-clip gain and
+  optional two-pass `loudnorm` on export), level and fades, track volume, mute and solo, and one stereo peak meter on
+  the Program monitor. The **Audio** workspace is only a different layout of the same panels.
 - **Surround:** 5.1 is pass-through or downmix only. Export can produce 5.1 AC-3 (offered when a source has ≥ 6
   channels) or downmix to stereo through FFmpeg's resampler. Per clip, Clip Inspector › Audio › **Channels** can play
   one source channel as mono or a stereo downmix with set centre and surround levels instead (Roadmap §9 quick
@@ -99,8 +100,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
 ## Preview (Chromium) and proxies
 
 - The monitors are Chromium `<video>` elements composited on a 2D canvas, so only browser codecs play directly
-  (H.264 8-bit 4:2:0, VP8/9, AV1 with AAC/MP3/Opus/Vorbis/FLAC/PCM in MP4/MOV/MKV/WebM/Ogg). HEVC, AC-3, DTS, TS and
-  similar files need a **proxy**. With proxies on (the default), they are generated automatically on import. See
+  (H.264 8-bit 4:2:0, VP8/9, AV1, and HEVC where the machine has a decoder — such as macOS and Windows with HEVC
+  support — with AAC/MP3/Opus/Vorbis/FLAC/PCM in MP4/MOV/MKV/WebM/Ogg). AC-3, DTS, TS, and HEVC on machines without a
+  decoder need a **proxy**. With proxies on (the default), they are generated automatically on import. See
   [FORMATS](FORMATS.md).
 - **Proxies off does not mean originals only.** For an original Chromium cannot decode, a ready proxy is still used
   (Program shows the **Proxy** chip). This is deliberate. "Needs proxy" appears only when no proxy exists.
@@ -140,8 +142,10 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   machine, so end-to-end times with real models are still to be measured.
 - Whisper's text is an approximation: names, songs, shouting, overlapping voices, heavy accents, music and effects
   under the dialogue can be misheard or dropped, and it sometimes repeats a line or invents one in silence. It does
-  not tell speakers apart (no diarisation). Timing is per phrase, not per word. Auto-detect decides the language
-  from the start of the audio, so a film that opens with music may be detected wrongly: choose the language instead.
+  not tell speakers apart (no diarisation). Whisper transcripts are word-timed and split into short lines (word
+  timestamps are approximate; imported SRT/VTT files chosen as a transcript estimate per-word timing). Auto-detect
+  decides the language from the start of the audio, so a film that opens with music may be detected wrongly: choose
+  the language instead.
 - A long media is transcribed in parts of up to 30 minutes, cut at the quietest moment near each boundary; a line
   spoken across a cut can still be split in two.
 - Models are downloaded from Hugging Face only when you click Install, and only from the pinned files; if Hugging
@@ -194,8 +198,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   100 %; well below that size fine detail can shimmer, and the Checks list warns when the scale drops under half of
   it. Keyframed opacity changes in steps of 1/1024; keyframed level is evaluated every 256 samples (5.3 ms at
   48 kHz). Clips without keyframes export exactly as before.
-- **Pre-export warnings** (Export dialog › Checks) do not cover abrupt level jumps at cuts or subtitle timing drift:
-  both need an analysis pass over the media.
+- **Pre-export warnings** (Export dialog › Checks) check free space on the output drive and temp folder for every
+  container, but do not cover abrupt level jumps at cuts or subtitle timing drift: both need an analysis pass over the
+  media.
 - **Damaged source warnings** (after the export) see only what FFmpeg reports and where a file's data ends. Damage
   that decodes without an FFmpeg message (garbled pictures, clicks) is not reported, and a file that ends less than
   half a second early is not reported either (normal files have streams that end a few frames apart). The end check
@@ -235,7 +240,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   `npm run dist` (see
   [INSTALL](INSTALL.md#bundling-ffmpeg)). ReCut works with FFmpeg 6 through 9. When FFmpeg is missing, ReCut shows a banner and import / proxies / export stop with
   an explanation. ReCut finds FFmpeg once per session, so restart it after installing.
-- The cache location can only be changed with `RECUT_CACHE_DIR` or `cacheDir` in `prefs.json`. There is no UI for it.
+- **Cache management:** **Preferences › Application** shows cache disk usage per subfolder, lets you clear the cache
+  (when no background jobs are running) and lets you pick another cache folder (`RECUT_CACHE_DIR` still overrides it).
+  There is no automatic LRU size cap yet.
 - One window and one open project at a time.
 - **No automatic updates.** ReCut can only tell you that a newer release exists (opt-in daily check, or Help › Check
   for Updates…) and open its release page; you download and install it yourself. The check needs access to
@@ -269,6 +276,8 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   dropped). Check the edit before saving over the file.
 - A file saved by a newer ReCut (or without a `formatVersion`) is refused. ReCut never opens the `.bak` in its place
   (for a file without a `formatVersion` the error names an existing `.bak`); copy it to a `.recut` name to open it.
+  Dated backups of past saves are also kept outside the project folder (**File › Open Backup…**). Local logs and
+  diagnostics stay strictly on your machine (**Help › Show Logs**, **Help › Copy Diagnostics**).
 
 ## Scale and performance
 
