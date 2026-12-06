@@ -66,6 +66,11 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   checkRecovery: () => ipcRenderer.invoke(IPC.projectCheckRecovery),
   discardRecovery: (autosavePath: string) => ipcRenderer.invoke(IPC.projectDiscardRecovery, autosavePath),
   recentProjects: () => ipcRenderer.invoke(IPC.projectRecent),
+  listProjectBackups: (projectId?: string) => ipcRenderer.invoke(IPC.projectListBackups, projectId),
+  loadProjectBackup: (backupPath: string) => ipcRenderer.invoke(IPC.projectLoadBackup, backupPath),
+  logWrite: (level: 'info' | 'warn' | 'error', source: string, message: string) => ipcRenderer.invoke(IPC.logWrite, level, source, message),
+  showLogs: () => ipcRenderer.invoke(IPC.logShow),
+  getDiagnostics: () => ipcRenderer.invoke(IPC.logDiagnostics),
 
   getPrefs: () => ipcRenderer.invoke(IPC.prefsGet),
   setPrefs: (patch: Partial<AppPreferences>) => ipcRenderer.invoke(IPC.prefsSet, patch),

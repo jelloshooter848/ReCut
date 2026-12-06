@@ -19,6 +19,9 @@ export const IPC = {
   appQuitCancel: 'app:quitCancel',
   openExternal: 'app:openExternal',
   showItemInFolder: 'app:showItemInFolder',
+  logWrite: 'log:write',
+  logShow: 'log:show',
+  logDiagnostics: 'log:diagnostics',
   licenceFiles: 'app:licenceFiles',
   openLicenceFile: 'app:openLicenceFile',
   toggleFullscreen: 'app:toggleFullscreen',
@@ -35,6 +38,8 @@ export const IPC = {
   projectCheckRecovery: 'project:checkRecovery',
   projectDiscardRecovery: 'project:discardRecovery',
   projectRecent: 'project:recent',
+  projectListBackups: 'project:listBackups',
+  projectLoadBackup: 'project:loadBackup',
   // prefs
   prefsGet: 'prefs:get',
   prefsSet: 'prefs:set',
@@ -142,6 +147,15 @@ export interface SaveFileOptions { title?: string; filters?: FileFilter[]; defau
 export interface MessageOptions { type?: 'none' | 'info' | 'error' | 'question' | 'warning'; title?: string; message: string; detail?: string; buttons?: string[]; defaultId?: number; cancelId?: number }
 
 export interface FileStat { exists: boolean; size?: number; mtimeMs?: number; isDirectory?: boolean }
+
+/** One dated backup entry in `<userData>/backups/<projectId>/` (#189). */
+export interface ProjectBackupInfo {
+  path: string;
+  projectId: string;
+  projectName: string;
+  savedAt: number;
+  sizeBytes: number;
+}
 
 /** Result of `exportSubtitleFile`: refusals (project source, not .srt/.vtt, not absolute) come back as `ok: false`. */
 export type SubtitleWriteResult = { ok: true; path: string } | { ok: false; error: string };
@@ -275,6 +289,12 @@ export interface RecutApi {
   quitCancel(): Promise<void>;
   openExternal(url: string): Promise<void>;
   showItemInFolder(path: string): Promise<void>;
+  /** Write a log entry to the local rotating log file (#183). Optional for older test doubles. */
+  logWrite?(level: 'info' | 'warn' | 'error', source: string, message: string): Promise<void>;
+  /** Reveal the local log file / logs folder in the OS file manager (#183). */
+  showLogs?(): Promise<void>;
+  /** Format a plain-text diagnostics summary (app/OS/FFmpeg/recent log lines) for Help › Copy Diagnostics (#183). */
+  getDiagnostics?(): Promise<string>;
   /** The licence files shipped with this build (the app's own, third-party notices, bundled FFmpeg, Electron), in display order. */
   licenceFiles(): Promise<LicenceFile[]>;
   /** Open one of `licenceFiles()` with the system's default app (or reveal it when nothing can open it). */
@@ -306,6 +326,10 @@ export interface RecutApi {
   checkRecovery(): Promise<RecoveryReply | null>;
   discardRecovery(autosavePath: string): Promise<void>;
   recentProjects(): Promise<string[]>;
+  /** List dated backups stored under `<userData>/backups/` (#189). */
+  listProjectBackups?(projectId?: string): Promise<ProjectBackupInfo[]>;
+  /** Load a dated backup file from `<userData>/backups/` (#189). */
+  loadProjectBackup?(backupPath: string): Promise<LoadReply>;
 
   getPrefs(): Promise<AppPreferences>;
   setPrefs(patch: Partial<AppPreferences>): Promise<AppPreferences>;

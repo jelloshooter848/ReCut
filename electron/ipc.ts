@@ -28,6 +28,9 @@ import type {
 } from '../shared/ipc';
 import { encodeProjectWire, isAutosaveStreamRef, SAVE_STREAM_IPC as IPC_SAVE, type SaveBeginResult } from '../shared/projectWire';
 import * as io from './project/io';
+import { listDatedBackups, writeDatedBackup } from './project/backups';
+import { formatDiagnostics, type LocalLogger } from './logger';
+import os from 'node:os';
 import * as fsApi from './fs';
 import { legacyPathRoots } from '../shared/legacyPaths';
 import { createLegacyPathRemapper } from './legacyPathRemap';
@@ -170,6 +173,8 @@ export interface IpcDeps {
   isDev: boolean;
   /** Called whenever the recent-projects list changes (menu rebuild). */
   onRecentChanged?(): void;
+  /** Local rotating logger (#183). */
+  logger?: LocalLogger;
 }
 
 function assertString(v: unknown, name: string): string {
@@ -247,6 +252,32 @@ export function registerIpc(deps: IpcDeps): void {
     await shell.openExternal(url);
   });
   ipcMain.handle(IPC.showItemInFolder, (_e, p: string) => { shell.showItemInFolder(assertString(p, 'path')); });
+  // Logging & diagnostics (#183)
+  ipcMain.handle(IPC.logWrite, (_e, level: 'info' | 'warn' | 'error', source: string, message: string) => {
+    const lvl = level === 'info' || level === 'warn' || level === 'error' ? level : 'error';
+    deps.logger?.log(lvl, typeof source === 'string' ? source : 'renderer', typeof message === 'string' ? message : String(message));
+  });
+  ipcMain.handle(IPC.logShow, async () => {
+    const logFile = deps.logger?.file;
+    const logsDir = deps.logger?.dir ?? app.getPath('logs');
+    if (logFile && fs.existsSync(logFile)) shell.showItemInFolder(logFile);
+    else await shell.openPath(logsDir);
+  });
+  ipcMain.handle(IPC.logDiagnostics, async () => {
+    const { ffmpegPath } = resolveFfmpeg();
+    return formatDiagnostics({
+      appName: app.getName(),
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      electronVersion: process.versions.electron,
+      nodeVersion: process.versions.node,
+      ffmpegVersion: await ffmpegVersion(ffmpegPath),
+      logFile: deps.logger?.file ?? path.join(app.getPath('logs'), 'recut.log'),
+      recentLines: deps.logger?.recent(40) ?? [],
+    });
+  });
   // Licence files: the renderer names one by id; main maps it to a fixed file in a fixed folder (electron/licences.ts).
   const licDirs = () => licenceDirs({
     packaged: app.isPackaged,
@@ -325,10 +356,27 @@ export function registerIpc(deps: IpcDeps): void {
       console.warn(`could not add ${projectPath} to the recent projects:`, err);
     }
   };
-  /** After a successful save: recent list, and the untitled autosave of the same project is dropped. */
-  const afterSave = async (savedPath: string, projectId: unknown) => {
-    await Promise.all([noteRecent(savedPath), io.clearUntitledAutosaveForId(projectId, userData)]);
+  /** After a successful save: recent list, dated backup outside project folder (#189), and drop untitled autosave. */
+  const afterSave = async (savedPath: string, projectId: unknown, projectName?: string) => {
+    const backupId = typeof projectId === 'string' && projectId ? projectId : path.basename(savedPath, path.extname(savedPath));
+    const backupName = projectName || path.basename(savedPath, path.extname(savedPath));
+    await Promise.all([
+      noteRecent(savedPath),
+      io.clearUntitledAutosaveForId(projectId, userData),
+      writeDatedBackup(userData, backupId, backupName, savedPath),
+    ]);
   };
+  ipcMain.handle(IPC.projectListBackups, (_e, projectId?: string) => listDatedBackups(userData, typeof projectId === 'string' && projectId ? projectId : undefined));
+  ipcMain.handle(IPC.projectLoadBackup, async (_e, backupPath: string) => {
+    const file = assertString(backupPath, 'backupPath');
+    const resolved = path.resolve(file);
+    const root = path.resolve(path.join(userData, 'backups'));
+    if (!resolved.startsWith(root + path.sep)) return { ok: false, error: 'Refused to open a path outside the backups folder.' };
+    const res = await io.loadProjectFile(resolved);
+    if (!res.ok) return res;
+    const { project, ...rest } = res;
+    return { ...rest, projectWire: encodeProjectWire(project) };
+  });
   // A string is the project already serialized by the renderer (saveProjectJson): written as-is. An object
   // (saveProject, older renderers) is serialized here.
   ipcMain.handle(IPC.projectSave, async (_e, p: string, data: Project | string) => {

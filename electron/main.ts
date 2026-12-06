@@ -9,7 +9,7 @@
  *  RECUT_UPDATE_CHECK=0 / RECUT_UPDATE_URL — update notice (see electron/updateIpc.ts)
  * Test-only user-data switches: electron/userDataStartup.ts.
  */
-import { app, BrowserWindow, dialog, nativeTheme, net, protocol, screen, shell } from 'electron';
+import { app, BrowserWindow, crashReporter, dialog, nativeTheme, net, protocol, screen, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IPC, MEDIA_SCHEME } from '../shared/ipc';
@@ -32,6 +32,7 @@ import { createQuitFlow } from './quitFlow';
 import { blockingQuitJobs, blockingQuitMessage, nextShutdown, type ShutdownPhase } from './shutdownFlow';
 import { createWindowLifecycleState, nextWindowLifecycle, type WindowLifecycleEffect } from './windowLifecycle';
 import { removeStaleChromiumCache } from './chromiumCache';
+import { createLogger, type LocalLogger } from './logger';
 import type { UpdateChecker } from './updateCheck';
 import { PRODUCT_NAME } from '../shared/productIdentity';
 import { envVar } from './env';
@@ -78,6 +79,7 @@ let winLifecycle = createWindowLifecycleState(projectPathFromArgv(process.argv.s
 let shutdownPhase: ShutdownPhase = 'running';
 let menu: { refresh(): void } | null = null;
 let updates: UpdateChecker | null = null;
+let logger: LocalLogger | null = null;
 
 const userData = () => app.getPath('userData');
 
@@ -307,7 +309,9 @@ async function createWindow(): Promise<BrowserWindow> {
   });
   // A renderer that dies during quit finishes quit; outside quit, bounded auto-reload (#179 section 15, #181).
   w.webContents.on('render-process-gone', (_e, details) => {
-    console.warn(`renderer process gone (${details.reason}, exit code ${details.exitCode})`);
+    const msg = `renderer process gone (${details.reason}, exit code ${details.exitCode})`;
+    console.warn(msg);
+    logger?.log('error', 'main', msg);
     const quitting = quitFlow.confirmed || quitFlow.state !== 'idle';
     quitFlow.rendererGone();
     const step = nextWindowLifecycle(winLifecycle, { type: 'rendererGone', quitting });
@@ -506,6 +510,12 @@ function startApp(): void {
       registerMediaProtocol();
 
       const ud = userData();
+      // Local-only crash dumps and rotating log file (#181, #183): nothing is ever uploaded.
+      try { crashReporter.start({ uploadToServer: false, submitURL: '' }); } catch { /* ignore in headless/restricted envs */ }
+      try {
+        logger = createLogger(app.getPath('logs'));
+        logger.log('info', 'main', `Starting ${PRODUCT_NAME} ${app.getVersion()} (${process.platform} ${process.arch}, Electron ${process.versions.electron})`);
+      } catch { /* logging is best effort */ }
       registerIpc({
         getWindow: () => win,
         requestQuit,
@@ -515,6 +525,7 @@ function startApp(): void {
         legacyUserData: userDataStartup.legacyDirs,
         isDev,
         onRecentChanged: () => menu?.refresh(),
+        logger: logger ?? undefined,
       });
       // Update notice (opt-in daily check of the latest GitHub release; nothing is downloaded): electron/updateIpc.ts.
       updates = registerUpdateIpc({ userData: ud, broadcast });
@@ -566,7 +577,9 @@ function startApp(): void {
 
 process.on('uncaughtException', (err) => {
   console.error('Uncaught exception in main process:', err);
+  logger?.log('error', 'main:uncaughtException', err instanceof Error ? err.stack ?? err.message : String(err));
 });
 process.on('unhandledRejection', (reason) => {
   console.error('Unhandled rejection in main process:', reason);
+  logger?.log('error', 'main:unhandledRejection', reason instanceof Error ? reason.stack ?? reason.message : String(reason));
 });

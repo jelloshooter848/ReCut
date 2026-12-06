@@ -49,6 +49,7 @@ export function buildMenuTemplate(deps: MenuDeps): MenuItemConstructorOptions[] 
       cmd('New Project', 'file.new', 'CmdOrCtrl+N'),
       cmd('Open Project…', 'file.open', 'CmdOrCtrl+O'),
       { label: 'Open Recent', submenu: recentSub },
+      cmd('Open Backup…', 'file.openBackup'),
       { type: 'separator' },
       cmd('Save', 'file.save', 'CmdOrCtrl+S'),
       cmd('Save As…', 'file.saveAs', 'CmdOrCtrl+Shift+S'),
@@ -144,6 +145,9 @@ export function buildMenuTemplate(deps: MenuDeps): MenuItemConstructorOptions[] 
     submenu: [
       cmd('Keyboard Shortcuts', 'help.shortcuts'),
       { label: 'FFmpeg Documentation', click: () => { void shell.openExternal('https://ffmpeg.org/documentation.html'); } },
+      { type: 'separator' },
+      cmd('Show Logs', 'help.showLogs'),
+      cmd('Copy Diagnostics', 'help.copyDiagnostics'),
       { type: 'separator' },
       cmd('Check for Updates…', 'help.checkForUpdates'),
       cmd(`About ${app.getName()}`, 'help.about'),
