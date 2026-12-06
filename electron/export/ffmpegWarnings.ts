@@ -47,6 +47,14 @@ export const PROBLEM_RULES: { pattern: RegExp; what: string }[] = [
   { pattern: /Error during demuxing|I\/O error|Read error/i, what: 'the file could not be read (disk / network error)' },
 ];
 
+/**
+ * The PROBLEM_RULES messages that only say a file's data stops early (truncation), as opposed to damaged data.
+ * FFmpeg 7+ demuxes each input in its own thread and applies an input's `-t` downstream, so a demuxer can read past
+ * the part the export uses, and whether it reaches a cut a little further on is a race (#198). Such a message only
+ * matters when the cut is inside the part read; the source end check measures exactly that (exportSourceWarnings).
+ */
+export const END_OF_DATA_PROBLEM = /File ended prematurely|partial file/i;
+
 /** One problem line, with what FFmpeg says about where it came from. */
 export interface FfmpegProblem {
   /** The message without FFmpeg's `[context @ 0x…]` prefixes, trimmed. */
@@ -231,6 +239,28 @@ export interface SourceEndResult {
   dataEnd: number;
 }
 
+/** What the source end checks found (sourceCheck.ts checkSourceEnds). */
+export interface SourceEndReport {
+  /** The streams whose data ends early. */
+  ends: SourceEndResult[];
+  /** Files for which every checked stream was measured to have data up to the point the export reads it to. */
+  covered: string[];
+}
+
+/**
+ * The files of `checks` whose every stream has a measured data end (`dataEnds[i]`, null when it could not be
+ * measured) within SOURCE_END_TOLERANCE_SEC of its needed end.
+ */
+export function coveredSourcePaths(checks: SourceEndCheck[], dataEnds: (number | null)[]): string[] {
+  const ok = new Map<string, boolean>();
+  checks.forEach((c, i) => {
+    const end = dataEnds[i];
+    const fine = end !== null && end !== undefined && end >= c.needEnd - SOURCE_END_TOLERANCE_SEC;
+    ok.set(c.path, (ok.get(c.path) ?? true) && fine);
+  });
+  return [...ok].filter(([, fine]) => fine).map(([p]) => p);
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Warning texts
 // ---------------------------------------------------------------------------------------------------
@@ -264,11 +294,17 @@ function messageWithCount(first: FfmpegProblem, total: number): string {
  * run's source files; one candidate names it, several prefer one that ends early, else the warning lists them.
  * A run without source inputs (the join of a chunked export) reports "joining the rendered chunks"; a line naming a
  * non-source input of a single pass (the chapters or subtitle temp file) reports a plain "a problem".
+ *
+ * `covered` (SourceEndReport.covered) are the files measured to have data through everything the export reads.
+ * Their truncation messages (END_OF_DATA_PROBLEM) come from FFmpeg reading ahead past the used part and are dropped
+ * (#198); their other problems (damaged data) are still reported.
  */
-export function exportSourceWarnings(runs: FfmpegRunProblems[], ends: SourceEndResult[], media: Record<ID, MediaItem | undefined>): string[] {
+export function exportSourceWarnings(runs: FfmpegRunProblems[], ends: SourceEndResult[], media: Record<ID, MediaItem | undefined>, covered: Iterable<string> = []): string[] {
   const byPath = new Map<string, MediaItem>();
   for (const m of Object.values(media)) if (m) byPath.set(m.path, m);
   const earlyPaths = new Set(ends.map((e) => e.check.path));
+  const coveredPaths = new Set(covered);
+  for (const p of earlyPaths) coveredPaths.delete(p);
   /** Group key -> first problem, total count, candidate paths. */
   const groups = new Map<string, { first: FfmpegProblem; total: number; paths: string[] }>();
   const add = (key: string, p: FfmpegProblem, paths: string[]) => {
@@ -279,9 +315,10 @@ export function exportSourceWarnings(runs: FfmpegRunProblems[], ends: SourceEndR
   for (const run of runs) {
     const sources = [...new Set(run.inputs.filter((p) => byPath.has(p)))];
     for (const p of run.problems) {
+      const readAhead = END_OF_DATA_PROBLEM.test(p.text);
       const direct = p.input !== null ? run.inputs[p.input] : undefined;
       if (direct !== undefined) {
-        if (byPath.has(direct)) add(direct, p, [direct]);
+        if (byPath.has(direct)) { if (!(readAhead && coveredPaths.has(direct))) add(direct, p, [direct]); }
         else add(sources.length ? 'misc' : 'join', p, []); // a chapters / subtitle temp input, or a chunk list
         continue;
       }
@@ -293,6 +330,10 @@ export function exportSourceWarnings(runs: FfmpegRunProblems[], ends: SourceEndR
         return p.contexts.some((c) => names.includes(c));
       });
       let cands = matching.length ? matching : sources;
+      if (readAhead) {
+        cands = cands.filter((c) => !coveredPaths.has(c));
+        if (!cands.length) continue;
+      }
       if (cands.length > 1 && cands.some((c) => earlyPaths.has(c))) cands = [cands.find((c) => earlyPaths.has(c))!];
       add(cands.length === 1 ? cands[0] : `some:${cands.join('\u0000')}`, p, cands);
     }
