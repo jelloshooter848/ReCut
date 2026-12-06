@@ -533,7 +533,7 @@ export interface AppPreferences {
  * (Whisper); 'channelProxy': preview audio of a clip's channel selection (electron/media/channelProxy.ts);
  * 'collect': Collect Project (copy the project and its media to one folder).
  */
-export type JobKind = 'probe' | 'proxy' | 'waveform' | 'sceneDetect' | 'suggestScenes' | 'export' | 'thumbnails' | 'transcribe' | 'ocr' | 'download' | 'channelProxy' | 'collect';
+export type JobKind = 'probe' | 'proxy' | 'waveform' | 'sceneDetect' | 'suggestScenes' | 'export' | 'thumbnails' | 'transcribe' | 'ocr' | 'download' | 'channelProxy' | 'collect' | 'loudness';
 export type JobStatus = 'queued' | 'running' | 'canceling' | 'done' | 'failed' | 'canceled';
 
 export interface JobInfo {
@@ -600,6 +600,10 @@ export interface ExportSettings {
   includeTranscripts?: boolean;
   /** Burn-in: highlight the word being spoken in cues with word timing, as the monitors do (#134); absent = off. */
   highlightWords?: boolean;
+  /** Two-pass EBU R128 loudness normalization (`loudnorm`) on export (#190); absent = off. */
+  normalizeLoudness?: boolean;
+  /** Target integrated loudness in LUFS when `normalizeLoudness` is enabled (default -16, #190). */
+  loudnessTargetLufs?: number;
 }
 
 /** Export file formats (§6, §7). */

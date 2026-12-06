@@ -469,6 +469,7 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
       })(),
       { label: clip.linkId ? 'Unlink' : 'Link', shortcut: 'Ctrl+L', disabled: !clip.linkId && sel.length < 2, onSelect: () => (clip.linkId ? st.unlinkSelected(seqId) : st.linkSelected(seqId)) },
       { label: 'Speed / Duration…', shortcut: getShortcutLabel('clip.speedDuration') || undefined, disabled: isNestedClip(clip), onSelect: () => setDialog({ kind: 'speed', clipId: clip.id }) },
+      { label: 'Normalize Loudness…', disabled: isNestedClip(clip) || track.locked, onSelect: () => { if (!sel.includes(clip.id)) st.select([clip.id]); runCommand('clip.normalizeLoudness'); } },
       // Nested sequences (Roadmap §8).
       { label: 'Make Compound Clip', disabled: track.locked, title: 'Moves the selected clips (and the clips linked to them) into a new timeline, replaced by one nested clip.',
         onSelect: () => { st.makeCompoundClip(seqId, sel.includes(clip.id) ? sel : [clip.id]); } },

@@ -7,6 +7,7 @@ import type { AppPreferences, AudioChannelSelection, ExportSettings, ID, JobInfo
 import type { OcrLanguageState, OcrRequest } from './ocr';
 import type { TranscribeRequest, WhisperEngineInfo, WhisperModelState } from './whisper';
 import type { CollectRequest, CollectStartResult, CollectSummary } from './collect';
+import type { LoudnessMeasureRequest } from './loudness';
 import type { ProjectWire } from './projectWire';
 import type { UpdateCheckResult, UpdateCheckSetting, UpdateStatus } from './update';
 import { PRODUCT_NAME, envVarName } from './productIdentity';
@@ -64,6 +65,7 @@ export const IPC = {
   mediaSceneDetectStart: 'media:sceneDetectStart',
   mediaSuggestScenesStart: 'media:suggestScenesStart',
   mediaExtractSubtitles: 'media:extractSubtitles',
+  mediaMeasureLoudness: 'media:measureLoudness',
   mediaUrl: 'media:url',
   // OCR of bitmap subtitles (shared/ocr.ts)
   ocrStart: 'ocr:start',
@@ -398,6 +400,8 @@ export interface RecutApi {
   startSuggestScenes(req: SuggestScenesRequest): Promise<JobInfo>;
   /** Extracts embedded text subtitle stream to SRT text. */
   extractSubtitles(path: string, streamIndex: number): Promise<string>;
+  /** Measure integrated loudness (EBU R128 / LUFS) as a background job (#190). */
+  measureLoudness?(req: LoudnessMeasureRequest): Promise<JobInfo>;
   /** Convert a filesystem path to a streamable URL for <video>/<img>. */
   mediaUrl(path: string): string;
 

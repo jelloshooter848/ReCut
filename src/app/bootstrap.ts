@@ -39,6 +39,7 @@ export const menuCommandMap: Record<string, string> = {
   'mark.clear': COMMAND_IDS.clearInOut,
   'clip.enable': COMMAND_IDS.toggleClipEnabled,
   'clip.link': COMMAND_IDS.linkUnlink,
+  'clip.normalizeLoudness': 'clip.normalizeLoudness',
   'view.zoomIn': COMMAND_IDS.zoomIn,
   'view.zoomOut': COMMAND_IDS.zoomOut,
   'view.zoomToFit': COMMAND_IDS.zoomToFit,

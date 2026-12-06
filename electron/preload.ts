@@ -8,6 +8,7 @@ import type { OcrRequest } from '../shared/ocr';
 import type { TranscribeRequest } from '../shared/whisper';
 import type { UpdateCheckSetting, UpdateStatus } from '../shared/update';
 import type { CollectRequest } from '../shared/collect';
+import type { LoudnessMeasureRequest } from '../shared/loudness';
 import { IPC, pathToMediaUrl } from '../shared/ipc';
 import { SAVE_STREAM_IPC, type ProjectAutosaveStreamApi, type ProjectSaveStreamApi } from '../shared/projectWire';
 import type {
@@ -93,6 +94,7 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   startSceneDetect: (req: SceneDetectRequest) => ipcRenderer.invoke(IPC.mediaSceneDetectStart, req),
   startSuggestScenes: (req: SuggestScenesRequest) => ipcRenderer.invoke(IPC.mediaSuggestScenesStart, req),
   extractSubtitles: (path: string, streamIndex: number) => ipcRenderer.invoke(IPC.mediaExtractSubtitles, path, streamIndex),
+  measureLoudness: (req: LoudnessMeasureRequest) => ipcRenderer.invoke(IPC.mediaMeasureLoudness, req),
   mediaUrl: (path: string) => pathToMediaUrl(path),
 
   startOcr: (req: OcrRequest) => ipcRenderer.invoke(IPC.ocrStart, req),

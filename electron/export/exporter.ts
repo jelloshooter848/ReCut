@@ -27,6 +27,9 @@ import { exportSourceWarnings, FfmpegProblemCollector, ffmpegInputPaths, planSou
 import { activeStallLimitMs, createFfmpegWatch, nextFfmpegWatch } from './ffmpegWatch';
 import { checkSourceEnds } from './sourceCheck';
 import { formatDiskSpaceError, isDiskFullError } from '../fsSpace';
+import {
+  buildLoudnormApplyFilter, buildLoudnormMeasureFilter, clampLoudnessTarget, DEFAULT_LOUDNESS_TARGET_LUFS, parseLoudnormJson,
+} from '../../shared/loudness';
 import { envVar } from '../env';
 
 // Canonical form of a path for comparisons (realpath, else realpath(dir)/basename, else path.resolve); renderGraph
@@ -459,12 +462,75 @@ async function renderOutputFile(
     await runChunkedExport(req, graph, chunks, audioChunks, tmpDir, chaptersFile, softSubtitleFiles, partPath, onProgress, signal, opts.onSpawn, runs, audioTrackId);
   } else {
     if (graph.subtitleContent) fs.writeFileSync(subtitleFilePath, graph.subtitleContent, 'utf8');
+    let filterGraph = graph.filterGraph;
+    const rawArgs = graph.args.slice();
+    let pass2Progress = onProgress;
+
+    // Optional two-pass EBU R128 loudness normalization (`loudnorm`) (#190).
+    if (req.settings.normalizeLoudness) {
+      const target = clampLoudnessTarget(req.settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS);
+      const outs = graph.audioOutputs.length ? graph.audioOutputs : [{ label: '[aout]', channels: graph.channels, name: '' }];
+      const aGraph = buildRenderGraph(req, { range: { startF: graph.startF, endF: graph.endF }, streams: 'audio', canonicalPath, audioTrackId });
+      const measureFilter = buildLoudnormMeasureFilter(target);
+      const applyFilters: (string | null)[] = [];
+      for (let k = 0; k < outs.length; k++) {
+        if (signal?.aborted) throw new Error('Export canceled');
+        const o = outs[k];
+        const mScript = path.join(tmpDir, `loudnorm-p1-${k}.txt`);
+        const mLabel = `[a_lnm_${k}]`;
+        fs.writeFileSync(mScript, `${aGraph.filterGraph};\n${o.label}${measureFilter}${mLabel}`, 'utf8');
+        const mArgs = [
+          '-hide_banner', '-nostdin', '-y',
+          ...fileInputs(aGraph.inputArgs),
+          '-filter_complex_script', mScript,
+          '-map', mLabel,
+          '-vn', '-sn', '-dn',
+          '-f', 'null', '-',
+        ];
+        const stderrLines: string[] = [];
+        const baseP = (k / outs.length) * 0.15;
+        const spanP = 0.15 / outs.length;
+        onProgress?.(baseP, 'Measuring loudness (pass 1)');
+        await runFfmpeg(
+          mArgs,
+          graph.durationSec,
+          (p) => onProgress?.(baseP + p * spanP, `Measuring loudness (pass 1 · ${Math.round(p * 100)}%)`),
+          signal,
+          opts.onSpawn,
+          undefined,
+          { loglevel: 'info', captureStderr: stderrLines },
+        );
+        const stats = parseLoudnormJson(stderrLines.join('\n'));
+        applyFilters.push(stats ? buildLoudnormApplyFilter(target, stats) : null);
+      }
+      // Splice measured linear loudnorm filters onto each non-silent output audio stream.
+      const extraChains: string[] = [];
+      for (let k = 0; k < outs.length; k++) {
+        const af = applyFilters[k];
+        if (!af) continue;
+        const origLabel = outs[k].label;
+        const normLabel = `[a_ln_${k}]`;
+        extraChains.push(`${origLabel}${af},aresample=${graph.sampleRate}${normLabel}`);
+        for (let ai = 0; ai < rawArgs.length - 1; ai++) {
+          if (rawArgs[ai] === '-map' && rawArgs[ai + 1] === origLabel) {
+            rawArgs[ai + 1] = normLabel;
+          }
+        }
+      }
+      if (extraChains.length) {
+        filterGraph = `${filterGraph};\n${extraChains.join(';\n')}`;
+      }
+      if (onProgress) {
+        pass2Progress = (p, msg) => onProgress(0.15 + p * 0.85, msg ? `Pass 2: ${msg}` : 'Encoding (pass 2)');
+      }
+    }
+
     const scriptPath = path.join(tmpDir, 'filter.txt');
-    fs.writeFileSync(scriptPath, graph.filterGraph, 'utf8');
-    const args = fileInputs(graph.args.map((a) => (a === FILTER_SCRIPT_TOKEN ? scriptPath : a)));
+    fs.writeFileSync(scriptPath, filterGraph, 'utf8');
+    const args = fileInputs(rawArgs.map((a) => (a === FILTER_SCRIPT_TOKEN ? scriptPath : a)));
     args[args.length - 1] = ffmpegFileArg(partPath);
-    onProgress?.(0, 'Starting ffmpeg');
-    await runFfmpeg(args, graph.durationSec, onProgress, signal, opts.onSpawn, runs);
+    pass2Progress?.(0, 'Starting ffmpeg');
+    await runFfmpeg(args, graph.durationSec, pass2Progress, signal, opts.onSpawn, runs);
   }
   return { chunks: Math.max(1, chunks.length), audioChunks: Math.max(1, audioChunks.length) };
 }
@@ -614,10 +680,34 @@ async function runChunkedExport(
   const aIn = n ? 1 : 0;
   const chIn = aIn + aLists.length;
   const subIn = chIn + (chaptersFile ? 1 : 0);
+  // Optional two-pass loudnorm on chunked exports: measure each concatenated PCM track, then filter on join (#190).
+  const chunkLoudnormArgs: string[] = [];
+  if (req.settings.normalizeLoudness) {
+    const target = clampLoudnessTarget(req.settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS);
+    const measureFilter = buildLoudnormMeasureFilter(target);
+    for (let k = 0; k < aLists.length; k++) {
+      if (signal?.aborted) throw new Error('Export canceled');
+      const stderrLines: string[] = [];
+      const mArgs = ['-hide_banner', '-nostdin', '-y', '-f', 'concat', '-safe', '0', '-i', ffmpegFileArg(aLists[k]), '-af', measureFilter, '-vn', '-f', 'null', '-'];
+      await runFfmpeg(
+        mArgs,
+        full.durationSec,
+        (p) => report(W_MUX * 0.4, p, `Measuring loudness (${k + 1}/${aLists.length})`),
+        signal,
+        onSpawn,
+        undefined,
+        { loglevel: 'info', captureStderr: stderrLines },
+      );
+      const stats = parseLoudnormJson(stderrLines.join('\n'));
+      if (stats) {
+        chunkLoudnormArgs.push(`-filter:a:${k}`, `${buildLoudnormApplyFilter(target, stats)},aresample=${full.sampleRate}`);
+      }
+    }
+  }
   const args = ['-hide_banner', '-nostdin', '-y', ...inputs,
     ...(n ? ['-map', '0:v:0'] : []), ...aLists.flatMap((_, k) => ['-map', `${aIn + k}:a:0`]), ...softSubtitleFiles.flatMap((_, k) => ['-map', `${subIn + k}:s:0`]),
     ...outputMetadataArgs(chaptersFile ? chIn : null),
-    ...(n ? ['-c:v', 'copy', ...(hevcTag ? ['-tag:v', 'hvc1'] : [])] : ['-vn']), ...full.audioCodecArgs, ...full.subtitleCodecArgs, ...full.streamArgs,
+    ...(n ? ['-c:v', 'copy', ...(hevcTag ? ['-tag:v', 'hvc1'] : [])] : ['-vn']), ...chunkLoudnormArgs, ...full.audioCodecArgs, ...full.subtitleCodecArgs, ...full.streamArgs,
     ...full.muxArgs.slice(0, -2), '-t', sec(n ? Math.max(full.durationSec, full.outputDurationSec) : full.durationSec), ...full.muxArgs.slice(-2), ffmpegFileArg(partPath)];
   try {
     if (signal?.aborted) throw new Error('Export canceled');
@@ -637,10 +727,19 @@ async function runChunkedExport(
  * Runs one FFmpeg process. On exit 0 its problem lines (ffmpegWarnings.ts classifier) are appended to `runs` with
  * the run's inputs; on failure the error carries the last stderr lines.
  */
-function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgress, signal?: AbortSignal, onSpawn?: (c: ChildProcess) => void, runs?: FfmpegRunProblems[]): Promise<void> {
+function runFfmpeg(
+  args: string[],
+  durationSec: number,
+  onProgress?: ExportProgress,
+  signal?: AbortSignal,
+  onSpawn?: (c: ChildProcess) => void,
+  runs?: FfmpegRunProblems[],
+  runOpts?: { loglevel?: 'warning' | 'info'; captureStderr?: string[] },
+): Promise<void> {
   let bin: string;
   try { bin = resolveFfmpegPath(); } catch (e) { return Promise.reject(e); }
-  const full = adaptFfmpegArgs(['-progress', 'pipe:1', '-nostats', '-loglevel', 'warning', ...args], ffmpegMajorVersionSync(bin));
+  const level = runOpts?.loglevel ?? 'warning';
+  const full = adaptFfmpegArgs(['-progress', 'pipe:1', '-nostats', '-loglevel', level, ...args], ffmpegMajorVersionSync(bin));
   return new Promise<void>((resolve, reject) => {
     let child: ChildProcess;
     try {
@@ -693,7 +792,12 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
       stderrBuf += chunk;
       const lines = stderrBuf.split(/\r?\n|\r/);
       stderrBuf = lines.pop() ?? '';
-      for (const l of lines) if (l.trim()) { stderrLines.push(l); if (stderrLines.length > 200) stderrLines.shift(); problems.push(l); }
+      for (const l of lines) if (l.trim()) {
+        stderrLines.push(l);
+        if (stderrLines.length > 200) stderrLines.shift();
+        runOpts?.captureStderr?.push(l);
+        problems.push(l);
+      }
     });
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => {
@@ -730,7 +834,7 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
     });
     child.on('close', (code, sig) => {
       if (settled) return; settled = true; watch = nextFfmpegWatch(watch, { type: 'exit' }).state; cleanup();
-      if (stderrBuf.trim()) { stderrLines.push(stderrBuf); problems.push(stderrBuf); }
+      if (stderrBuf.trim()) { stderrLines.push(stderrBuf); runOpts?.captureStderr?.push(stderrBuf); problems.push(stderrBuf); }
       if (canceled) { reject(new Error('Export canceled')); return; }
       if (stalled) {
         const limitSec = Math.round(activeStallLimitMs(watch, stallMs, partBytes()) / 1000);

@@ -42,6 +42,8 @@ import { startChannelProxyJob } from './channelProxy';
 import { startSceneDetectJob } from './sceneDetect';
 import { startSuggestScenesJob } from './suggestScenes';
 import { extractSubtitles } from './subtitlesExtract';
+import { startLoudnessJob } from './loudness';
+import type { LoudnessMeasureRequest } from '@shared/loudness';
 import { envVar } from '../env';
 
 export type { MediaHandlers, MediaContext } from '../ipc';
@@ -174,6 +176,11 @@ export const mediaHandlers: MediaHandlers = {
 
   extractSubtitles(path: string, streamIndex: number): Promise<string> {
     return extractSubtitles(path, streamIndex);
+  },
+
+  async measureLoudness(req: LoudnessMeasureRequest): Promise<JobInfo> {
+    if (!getFfmpegPath()) throw new Error(ffmpegMissingMessage('ffmpeg'));
+    return startLoudnessJob(jobQueue, req);
   },
 
   async startOcr(req: OcrRequest): Promise<JobInfo> {

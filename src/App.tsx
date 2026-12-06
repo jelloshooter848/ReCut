@@ -26,6 +26,7 @@ import { NewSequenceDialog } from '@/app/dialogs/NewSequenceDialog';
 import { PreferencesDialog } from '@/app/dialogs/PreferencesDialog';
 import { OpenBackupDialog } from '@/app/dialogs/OpenBackupDialog';
 import { SpeedDialog } from '@/app/dialogs/SpeedDialog';
+import { NormalizeLoudnessDialog } from '@/app/dialogs/NormalizeLoudnessDialog';
 import { RelinkDialog } from '@/panels/project/RelinkDialog';
 import { FfmpegBanner } from '@/app/FfmpegBanner';
 import { UpdateBanner } from '@/app/UpdateBanner';
@@ -125,6 +126,7 @@ export function App() {
       <PreferencesDialog />
       <OpenBackupDialog />
       <SpeedDialog />
+      <NormalizeLoudnessDialog />
       <RelinkDialog />
       {/* Mounted at the root: the Jobs panel (its old host) unmounts while hidden, which made Export do nothing. */}
       <ExportDialog />

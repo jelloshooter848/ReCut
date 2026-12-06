@@ -20,6 +20,7 @@ import type { TranscribeRequest, WhisperEngineInfo, WhisperModelState } from '..
 import { whisperModelsDir } from './whisper/models';
 import { assertWhisperModelId, parseTranscribeRequest } from './whisper/validate';
 import type { CollectRequest, CollectStartResult, CollectSummary } from '../shared/collect';
+import type { LoudnessMeasureRequest } from '../shared/loudness';
 import type { AppPreferences, ID, JobInfo, MediaProbe, Project } from '../shared/model';
 import { IPC, pathToMediaUrl } from '../shared/ipc';
 import type {
@@ -79,6 +80,7 @@ export interface MediaHandlers {
   startSceneDetect(req: SceneDetectRequest): Promise<JobInfo>;
   startSuggestScenes(req: SuggestScenesRequest): Promise<JobInfo>;
   extractSubtitles(path: string, streamIndex: number): Promise<string>;
+  measureLoudness?(req: LoudnessMeasureRequest): Promise<JobInfo>;
 
   startOcr(req: OcrRequest): Promise<JobInfo>;
   ocrLanguages(): Promise<OcrLanguageState[]>;
@@ -132,6 +134,7 @@ export function registerMediaIpc(h: MediaHandlers): void {
   ipcMain.handle(IPC.mediaSceneDetectStart, (_e, req: SceneDetectRequest) => h.startSceneDetect(req));
   ipcMain.handle(IPC.mediaSuggestScenesStart, (_e, req: SuggestScenesRequest) => h.startSuggestScenes(req));
   ipcMain.handle(IPC.mediaExtractSubtitles, (_e, p: string, streamIndex: number) => h.extractSubtitles(assertString(p, 'path'), Number(streamIndex)));
+  ipcMain.handle(IPC.mediaMeasureLoudness, (_e, req: LoudnessMeasureRequest) => h.measureLoudness!(req));
   // OCR: arguments are checked here (electron/ocr/validate.ts) before they reach the OCR layer.
   ipcMain.handle(IPC.ocrStart, (_e, req: unknown) => h.startOcr(parseOcrRequest(req)));
   ipcMain.handle(IPC.ocrLanguages, () => h.ocrLanguages());

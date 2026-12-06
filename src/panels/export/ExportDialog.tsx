@@ -30,6 +30,9 @@ import {
   isPerTrackAudio, proresProfile, resolveAudioOutputs, subtitleOutputPlan, supportsPackaging, usesAc3, videoEncoder, withExportExtension,
 } from '@shared/exportFormat';
 import { AudioOutputsEditor, SubtitleOutputsEditor } from './PackagingEditors';
+import {
+  clampLoudnessTarget, DEFAULT_LOUDNESS_TARGET_LUFS, LOUDNESS_PRESETS, LOUDNESS_TARGET_MAX, LOUDNESS_TARGET_MIN,
+} from '@shared/loudness';
 
 const CSS = `
 .xd { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0; min-height: 0; margin: -12px; }
@@ -575,6 +578,42 @@ function SettingsView(p: SettingsViewProps) {
               <label>Sample rate</label>
               <div className="ctl"><Select value={String(settings.sampleRate)} options={sampleRateOptions} onChange={(v) => update({ sampleRate: Number(v) })} /></div>
             </div>
+            <div className="xd-row">
+              <label>Loudness</label>
+              <div className="ctl">
+                <Toggle
+                  checked={!!settings.normalizeLoudness}
+                  onChange={(v) => update({ normalizeLoudness: v, ...(v && settings.loudnessTargetLufs === undefined ? { loudnessTargetLufs: DEFAULT_LOUDNESS_TARGET_LUFS } : {}) })}
+                  label={<span className="text-sm">Normalize (two-pass loudnorm)</span>}
+                  title="Measures integrated loudness on pass 1 and applies linear EBU R128 normalization on pass 2"
+                  data-testid="export-normalize-loudness"
+                />
+              </div>
+            </div>
+            {settings.normalizeLoudness ? (
+              <div className="xd-row">
+                <label>Target</label>
+                <div className="ctl">
+                  <Select
+                    value={LOUDNESS_PRESETS.some((pr) => pr.targetLufs === (settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS))
+                      ? String(settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS)
+                      : 'custom'}
+                    options={[...LOUDNESS_PRESETS.map((pr) => ({ value: String(pr.targetLufs), label: pr.label })), { value: 'custom', label: 'Custom' }]}
+                    onChange={(v) => { if (v !== 'custom') update({ loudnessTargetLufs: Number(v) }); }}
+                    data-testid="export-loudness-preset"
+                  />
+                  <NumberField
+                    value={settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS}
+                    min={LOUDNESS_TARGET_MIN}
+                    max={LOUDNESS_TARGET_MAX}
+                    step={0.5}
+                    precision={1}
+                    unit="LUFS"
+                    onChange={(v) => update({ loudnessTargetLufs: clampLoudnessTarget(v) })}
+                  />
+                </div>
+              </div>
+            ) : null}
           </section>
 
           <section className="xd-section">

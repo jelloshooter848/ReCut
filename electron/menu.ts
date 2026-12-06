@@ -102,6 +102,7 @@ export function buildMenuTemplate(deps: MenuDeps): MenuItemConstructorOptions[] 
     label: 'Clip',
     submenu: [
       cmd('Speed / Duration…', 'clip.speedDuration'),
+      cmd('Normalize Loudness…', 'clip.normalizeLoudness'),
       cmd('Link / Unlink', 'edit.linkUnlink'),
       cmd('Enable / Disable', 'edit.toggleClipEnabled'),
       { type: 'separator' },

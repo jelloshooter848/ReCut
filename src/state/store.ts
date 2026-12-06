@@ -1391,6 +1391,19 @@ export const useStore = create<RecutStore>()((set, get) => {
     setClipAudio(seqId, clipId, patch) {
       commit('Audio', (d) => { const loc = d.sequences[seqId] && findClip(d.sequences[seqId], clipId); if (loc) Object.assign(loc.clip.audio, patch); });
     },
+    setClipsGain(seqId, gains, label = 'Normalize loudness') {
+      const entries = Object.entries(gains);
+      if (!entries.length) return;
+      commit(label, (d) => {
+        const seq = d.sequences[seqId];
+        if (!seq) return;
+        for (const [clipId, gain] of entries) {
+          if (!Number.isFinite(gain)) continue;
+          const loc = findClip(seq, clipId);
+          if (loc && !loc.track.locked) loc.clip.audio.gain = gain;
+        }
+      });
+    },
     setClipAudioStream(seqId, clipIds, index) {
       commit('Audio stream', (d) => {
         const seq = d.sequences[seqId];
