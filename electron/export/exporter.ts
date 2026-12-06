@@ -300,14 +300,17 @@ export function finalizeExportOutput(partPath: string, outputPath: string, ops: 
   try { ops.unlinkSync(backup); } catch { /* stale backup next to the output; harmless */ }
 }
 
-/** Remove leftover `recut-export-*` temp folders left behind by a crash or forced quit (#179 section 4). */
+/** Prefix for runExport temp folders inside os.tmpdir() (distinct from test fixture temp dirs). */
+export const EXPORT_TMP_PREFIX = 'recut-export-run-';
+
+/** Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4). */
 export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
   let removed = 0;
   let names: string[];
   try { names = await fs.promises.readdir(tmpRoot); } catch { return 0; }
   await Promise.all(
     names
-      .filter((n) => n.startsWith('recut-export-'))
+      .filter((n) => n.startsWith(EXPORT_TMP_PREFIX))
       .map(async (n) => {
         try {
           await fs.promises.rm(path.join(tmpRoot, n), { recursive: true, force: true });
@@ -323,7 +326,7 @@ export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<numb
  * stderr lines) or cancel (message "Export canceled").
  */
 export async function runExport(req: ExportRequest, onProgress?: ExportProgress, signal?: AbortSignal, opts: ExportRunOptions = {}): Promise<ExportRunResult> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'recut-export-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), EXPORT_TMP_PREFIX));
   const subtitleFilePath = path.join(tmpDir, 'subtitles.srt');
   const chaptersFilePath = path.join(tmpDir, 'chapters.txt');
   /** Reserved render temps not moved onto their output yet (deleted on failure). */
@@ -413,10 +416,9 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
       written.push(part.outputPath);
     }
 
-    // Sidecar: once the video outputs have been finalized, a sidecar write/rename failure is recorded as a
-    // warning rather than throwing "Export failed" over an already-written video (#179 section 5).
+    // Sidecar: once the video outputs have been finalized, never discard the finished video if the sidecar
+    // write fails — leave the video in place and report both the written video and the sidecar error (#179 section 5).
     let sidecarPath: string | undefined;
-    const extraWarnings: string[] = [];
     if (outputs.sidecarPath && srtContent) {
       const target = outputs.sidecarPath;
       try {
@@ -433,11 +435,11 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         sidecarTemp = null;
         sidecarPath = target;
       } catch (e) {
-        extraWarnings.push(`Video exported, but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
+        throw new Error(`Video exported to "${written[0]}", but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     onProgress?.(1, 'Done');
-    const warnings = [...sourceWarnings, ...extraWarnings, ...graphs.flatMap((g) => g.warnings)].filter((w, i, all) => all.indexOf(w) === i);
+    const warnings = [...sourceWarnings, ...graphs.flatMap((g) => g.warnings)].filter((w, i, all) => all.indexOf(w) === i);
     return { outputPath: written[0], outputPaths: written, durationSec: graphs[0].durationSec, warnings, sourceWarnings, sidecarPath, chunks, audioChunks };
   } finally {
     for (const part of parts) { try { fs.unlinkSync(part.path); } catch { /* nothing to clean */ } }

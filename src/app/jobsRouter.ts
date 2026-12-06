@@ -133,7 +133,7 @@ function routeSceneDetect(job: JobInfo): void {
         return;
       }
       const step = nextSceneDetectStatus(media.sceneDetectStatus, hasShots, {
-        type: 'succeeded', sourcePath: r.sourcePath, currentSourcePath: media.path,
+        type: 'succeeded', sourcePath: r.sourcePath ?? job.meta?.sourcePath, currentSourcePath: media.path,
       });
       if (!step.applyShots) {
         if (step.status !== media.sceneDetectStatus) st.setSceneDetectStatus(media.id, step.status);

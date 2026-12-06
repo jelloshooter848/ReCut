@@ -960,13 +960,20 @@ export const useStore = create<RecutStore>()((set, get) => {
         const m = d.media[id];
         if (!m) return;
         const pathChanged = m.path !== newPath;
+        const prevSize = m.fileSize;
         m.path = newPath;
         m.offline = false;
         m.probeError = undefined;
         if (stat?.size !== undefined) m.fileSize = stat.size;
         if (stat?.mtimeMs !== undefined) m.fileMtime = stat.mtimeMs;
-        // Relinking to another file invalidates proxies built from the old file (#179 section 6).
-        if (pathChanged) {
+        // Relinking invalidates a ready proxy (re-probe / restoreCachedProxies restores it by content key if
+        // the same file simply moved) or any proxy explicitly bound to a replaced file (#179 section 6).
+        const fileReplaced = pathChanged && (
+          m.proxy.status === 'ready'
+          || (prevSize !== undefined && stat?.size !== undefined && prevSize !== stat.size)
+          || (m.proxy.sourcePath !== undefined && m.proxy.sourcePath !== newPath)
+        );
+        if (fileReplaced) {
           m.proxy = nextProxy(m.proxy, { type: 'relinked' });
           delete m.channelProxies;
           if (m.sceneDetectStatus === 'running') m.sceneDetectStatus = idleSceneDetectStatus(m.detectedScenes.length > 0);

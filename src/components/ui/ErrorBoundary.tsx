@@ -5,6 +5,7 @@
  * window and cutting the user off from File › Save.
  */
 import React from 'react';
+import { PRODUCT_NAME } from '@shared/productIdentity';
 
 export interface ErrorBoundaryProps {
   /** 'panel' isolates one panel inside TabbedZone; 'app' wraps the root shell with Reload and recover. */
@@ -86,7 +87,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           background: '#141519', color: '#e6e8ee', fontFamily: 'system-ui, sans-serif', textAlign: 'center',
         }}
       >
-        <h2 style={{ margin: 0, fontSize: 18 }}>ReCut ran into an unexpected display error</h2>
+        <h2 style={{ margin: 0, fontSize: 18 }}>{PRODUCT_NAME} ran into an unexpected display error</h2>
         <p style={{ margin: 0, maxWidth: 520, color: '#a5adbc', fontSize: 13, wordBreak: 'break-word' }}>
           {error.message || String(error)}
         </p>

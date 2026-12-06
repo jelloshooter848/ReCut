@@ -328,14 +328,9 @@ export async function startProxy(mediaId: ID): Promise<JobInfo | null> {
   if (noFfmpeg) throw new Error(noFfmpeg);
   // A proxy carries every audio stream (electron/media/proxy.ts), so it is not tied to one. `audioStream` is the one a
   // fallback proxy keeps when FFmpeg cannot proxy every stream: the preferred stream (Source Monitor, new clips).
-  st.setProxy(mediaId, nextProxy(m.proxy, { type: 'requested', sourcePath: m.path }));
+  st.setProxy(mediaId, nextProxy(m.proxy, { type: 'requested' }));
   try {
-    const job = await api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
-    const latest = useStore.getState().project.media[mediaId];
-    if (latest && (latest.proxy.status === 'queued' || latest.proxy.status === 'running')) {
-      useStore.getState().setProxy(mediaId, { ...latest.proxy, jobId: job.id, sourcePath: m.path });
-    }
-    return job;
+    return await api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
   } catch (e) {
     const latest = useStore.getState().project.media[mediaId];
     if (latest) {
