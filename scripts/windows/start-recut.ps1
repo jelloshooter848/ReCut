@@ -138,6 +138,13 @@ if ($Smoke -and -not (Test-Path $whisperCli)) {
 
 # --- 6. Launch ---------------------------------------------------------------
 $electron = Join-Path $Root 'node_modules\electron\dist\electron.exe'
+$electronInstall = Join-Path $Root 'node_modules\electron\install.js'
+if (-not (Test-Path $electron) -and (Test-Path $electronInstall)) {
+  # Electron 45+ downloads its binary lazily on first require('electron') instead of during npm postinstall.
+  Say "Downloading Electron binary (one time only)..."
+  & node $electronInstall
+  if ($LASTEXITCODE -ne 0) { Fail "Could not download Electron (exit $LASTEXITCODE). Run 'Start ReCut.cmd -Rebuild'." }
+}
 if (-not (Test-Path $electron)) { Fail "Electron is missing. Run 'Start ReCut.cmd -Rebuild'." }
 if ($Smoke) {
   $out = Join-Path $env:TEMP 'recut-smoke.txt'

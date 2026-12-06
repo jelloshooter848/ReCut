@@ -67,6 +67,7 @@ export class SourcePlayer {
     el.controls = false;
     el.muted = false;
     el.disableRemotePlayback = true;
+    el.crossOrigin = 'anonymous';
     el.style.width = '100%';
     el.style.height = '100%';
     el.style.objectFit = 'contain';

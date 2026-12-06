@@ -233,7 +233,7 @@ export const ClipView = memo(function ClipView(p: ClipViewProps) {
     for (let i = firstTile; i < lastTile; i++) {
       const url = tiles[i];
       if (!url) continue;
-      tileEls.push(<img key={i} className="tl-thumb" src={url} alt="" draggable={false} style={{ left: i * tileW, width: tileW }} />);
+      tileEls.push(<img key={i} className="tl-thumb" src={url} crossOrigin="anonymous" alt="" draggable={false} style={{ left: i * tileW, width: tileW }} />);
     }
   }
 
