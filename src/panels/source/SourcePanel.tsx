@@ -401,7 +401,7 @@ export function SourcePanel({ focused, active }: PanelProps) {
       <div ref={stageRef} className={['source-stage', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')}>
         {isImage ? (
           imagePath ? (
-            <img className={['source-image', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')} style={zoomStyle()} src={pathToMediaUrl(imagePath)} alt={media.name} draggable={false}
+            <img className={['source-image', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')} style={zoomStyle()} src={pathToMediaUrl(imagePath)} crossOrigin="anonymous" alt={media.name} draggable={false}
               data-testid="source-image" onError={() => setImageFailed(imagePath)} onLoad={() => setImageFailed((p) => (p === imagePath ? null : p))} />
           ) : null
         ) : (

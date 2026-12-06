@@ -51,6 +51,7 @@ export function getStillImage(path: string, onReady?: () => void): { img: HTMLIm
     imageCache.delete(path); imageCache.set(path, entry); // LRU bump
   } else {
     const img = new Image();
+    img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     const e: { img: HTMLImageElement; error: string | null; waiters: Set<() => void> } = { img, error: null, waiters: new Set() };
     const flush = () => { const w = [...e.waiters]; e.waiters.clear(); for (const cb of w) cb(); };

@@ -81,6 +81,7 @@ function cancelStripRequest(id: string): void {
 function holdImage(url: string): HTMLImageElement | null {
   if (typeof Image === 'undefined' || !url.startsWith('recut-media:')) return null;
   const img = new Image();
+  img.crossOrigin = 'anonymous';
   img.decoding = 'async';
   img.src = url;
   return img;

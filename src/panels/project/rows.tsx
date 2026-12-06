@@ -70,7 +70,7 @@ function kindIcon(m: MediaItem): LucideIcon {
 export function Thumb({ media, time, className = '' }: { media: MediaItem; time: number; className?: string }) {
   const url = useThumb(media.path, time, canThumb(media), media.id);
   const Icon = kindIcon(media);
-  return <div className={['pp-thumb', className].filter(Boolean).join(' ')}>{url ? <img src={url} alt="" draggable={false} /> : <Icon />}</div>;
+  return <div className={['pp-thumb', className].filter(Boolean).join(' ')}>{url ? <img src={url} crossOrigin="anonymous" alt="" draggable={false} /> : <Icon />}</div>;
 }
 
 function RenameField({ value, onCommit, onCancel }: { value: string; onCommit: (v: string) => void; onCancel: () => void }) {

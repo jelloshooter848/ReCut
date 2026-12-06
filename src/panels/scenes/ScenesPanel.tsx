@@ -443,7 +443,7 @@ function Thumb({ media, time, width, className }: { media: MediaItem | undefined
   const url = useThumb(media?.offline ? undefined : media?.path, time, width, media?.id);
   return (
     <div className={className}>
-      {url ? <img src={url} alt="" draggable={false} /> : <Film size={14} className="text-faint" />}
+      {url ? <img src={url} crossOrigin="anonymous" alt="" draggable={false} /> : <Film size={14} className="text-faint" />}
     </div>
   );
 }
