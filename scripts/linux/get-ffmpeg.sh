@@ -34,11 +34,11 @@ while (($#)); do
 done
 
 # Release-branch builds only: FFmpeg development ("master") builds have shipped encoder bugs that hang exports.
-# BtbN's rolling "latest" release keeps one build per release branch; these URLs stay stable across rebuilds.
-# (johnvansickle.com static builds are not used: not reachable from every build environment.)
+# Each source is pinned to an immutable BtbN end-of-month release asset and verified against its SHA-256 (#185).
+# Format: <url>|<sha256>. See docs/RELEASING.md for how to bump these pins.
 sources=(
-  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz'  # 9.0 release branch
-  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz'  # fallback: 8.1 release branch
+  'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-linux64-gpl-8.1.tar.xz|3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da'
+  'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/ffmpeg-n8.1.3-27-g8dca1586f4-linux64-gpl-8.1.tar.xz|41e9c565594c390622cf968d82fa4135d9e9a11d06c1515644288cbc844e3380'
 )
 # Files this script writes next to the executables (removed first, so a previous build's files never linger).
 extra_files=('FFMPEG-LICENSE.txt' 'FFMPEG-README.txt' 'FFMPEG-BUILD.txt')
@@ -54,6 +54,14 @@ fi
 for tool in curl tar xz ldd od; do
   command -v "$tool" >/dev/null 2>&1 || { echo "[ReCut] $tool is required (install it and run again)." >&2; exit 1; }
 done
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+  sha256() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+  echo "[ReCut] sha256sum or shasum is required to verify the FFmpeg archive." >&2
+  exit 1
+fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/recut-ffmpeg.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -115,10 +123,9 @@ check_binary() {
 # Where to get the source corresponding to this build, from the download URL and the version string.
 source_info() {
   local url="$1" v="$2"
-  if [[ "$url" == *BtbN/FFmpeg-Builds* ]]; then
+  if [[ "$url" == *BtbN/FFmpeg-Builds* || "$url" == *FFmpeg-Builds/FFmpeg-Builds* ]]; then
     echo 'Build provider: BtbN/FFmpeg-Builds (GitHub), linux64 GPL build.'
-    echo 'Downloaded from the rolling "latest" release: https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest'
-    echo 'Dated releases (the date at the end of the version string is the build date): https://github.com/BtbN/FFmpeg-Builds/releases'
+    echo 'Pinned dated release: https://github.com/BtbN/FFmpeg-Builds/releases'
     echo "Build scripts (they pin every library's source revision): https://github.com/BtbN/FFmpeg-Builds"
     if [[ "$v" =~ -g([0-9a-f]{7,40})(-|$) ]]; then
       echo "FFmpeg source commit: https://github.com/FFmpeg/FFmpeg/commit/${BASH_REMATCH[1]}"
@@ -136,11 +143,15 @@ source_info() {
 }
 
 try_source() {
-  local url="$1" archive="$work/download" tmp="$work/x"
+  local entry="$1" url sum got archive="$work/download" tmp="$work/x"
+  IFS='|' read -r url sum <<<"$entry"
   rm -rf "$archive" "$tmp"
   mkdir -p "$tmp"
   echo "[ReCut] Downloading FFmpeg from $url"
   curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 -sS -o "$archive" "$url" || { fail 'download failed'; return 1; }
+  got="$(sha256 "$archive")"
+  [[ "$got" == "$sum" ]] || { fail "SHA-256 mismatch: expected $sum, got $got (refusing unverified archive)"; return 1; }
+  echo "[ReCut] SHA-256 ok: $got"
   # ffplay is not needed (and is as large as ffmpeg).
   tar -xJf "$archive" -C "$tmp" --exclude='*/ffplay' || { fail 'could not extract the archive (tar.xz expected)'; return 1; }
   rm -f "$archive"
@@ -211,6 +222,7 @@ try_source() {
     echo 'The licence text that came with the build is in FFMPEG-LICENSE.txt.'
     echo ''
     echo "Downloaded from: $url"
+    echo "Archive SHA-256: $got"
     echo "Build name:      $build_name"
     echo 'Platform:        x86-64 Linux'
     echo "Linking:         $ffmpeg_linkage"
@@ -235,10 +247,10 @@ try_source() {
 }
 
 errors=()
-for url in "${sources[@]}"; do
+for entry in "${sources[@]}"; do
   attempt_error=''
-  if try_source "$url"; then exit 0; fi
-  errors+=("$url : ${attempt_error:-failed}")
+  if try_source "$entry"; then exit 0; fi
+  errors+=("${entry%%|*} : ${attempt_error:-failed}")
   rm -rf "$work/download" "$work/x"
 done
 echo '[ReCut] Could not download FFmpeg:' >&2

@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, FolderOpen, Info, Loader2, Terminal, XCircle } from 'lucide-react';
 import type { ExportSettings, JobInfo, Sequence } from '@shared/model';
-import type { ExportRequest } from '@shared/ipc';
+import type { ExportFreeSpaceInfo, ExportRequest } from '@shared/ipc';
 import { FPS_PRESETS, fpsEquals, fpsLabel, formatSequenceTimecode } from '@shared/time';
 import { allTracks } from '@shared/timeline';
 import { useStore, activeSequence, recutApi, ffmpegUnavailable } from '@/state';
@@ -19,7 +19,7 @@ import { buildExportRequest, transcriptExportTrack } from './request';
 import {
   AC3_SAMPLE_RATES, CRF_MAX, CRF_MIN, CUSTOM, ENCODER_PRESETS, MAX_DIMENSION, MIN_DIMENSION, applyPreset, checklistBlocks, crfLabel,
   effectiveExportFps, estimateEtaSeconds, estimateFileSize, exportChecklist, exportOutputFrames, exportRange, formatBytes,
-  formatDuration, fpsConversionNote, fpsFromOptionValue, type ChecklistTarget,
+  formatDuration, fpsConversionNote, fpsFromOptionValue, freeSpaceChecks, type ChecklistTarget,
   fpsOptionValue, hasInOut, initialExportSettings, loadSavedExportSettings, maxSourceChannels, outputPathFor,
   clampSampleRateForCodec, presetNameFor, presetsFor, sampleRateSupported, saveExportSettings, sanitizeFileName, sequenceHasSubtitles, validateExportSettings,
   audioSummary, perTrackOutputPaths, withFormatExtension,
@@ -30,6 +30,9 @@ import {
   isPerTrackAudio, proresProfile, resolveAudioOutputs, subtitleOutputPlan, supportsPackaging, usesAc3, videoEncoder, withExportExtension,
 } from '@shared/exportFormat';
 import { AudioOutputsEditor, SubtitleOutputsEditor } from './PackagingEditors';
+import {
+  clampLoudnessTarget, DEFAULT_LOUDNESS_TARGET_LUFS, LOUDNESS_PRESETS, LOUDNESS_TARGET_MAX, LOUDNESS_TARGET_MIN,
+} from '@shared/loudness';
 
 const CSS = `
 .xd { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 0; min-height: 0; margin: -12px; }
@@ -159,7 +162,7 @@ export function ExportDialog() {
     const api = recutApi();
     if (api && !init.outputDir) {
       // Preferences' last export dir, else the user's home directory, as the output directory fallback.
-      Promise.all([api.getPrefs().catch(() => null), api.appInfo().catch(() => null)]).then(([prefs, info]) => {
+      void Promise.all([api.getPrefs().catch(() => null), api.appInfo().catch(() => null)]).then(([prefs, info]) => {
         const dir = prefs?.lastExportDir?.trim() || info?.homeDir || '';
         if (dir) setSettings((s) => (s && !s.outputDir ? { ...s, outputDir: dir } : s));
       });
@@ -298,9 +301,25 @@ function SettingsView(p: SettingsViewProps) {
   const presetName = presetNameFor(settings, presets, chosenPreset);
   const presetOptions = useMemo(() => [...presets.map((x) => ({ value: x.name, label: x.name })), { value: CUSTOM, label: CUSTOM }], [presets]);
   const validation = validateExportSettings(settings);
-  const checklist = useMemo(() => exportChecklist(seq, media, settings, p.projectUsesProxies, p.sequences), [seq, media, settings, p.projectUsesProxies, p.sequences]);
-  const blocked = checklistBlocks(checklist);
+  const baseChecklist = useMemo(() => exportChecklist(seq, media, settings, p.projectUsesProxies, p.sequences), [seq, media, settings, p.projectUsesProxies, p.sequences]);
+  const [freeSpace, setFreeSpace] = useState<ExportFreeSpaceInfo | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const api = recutApi();
+    if (!api?.exportFreeSpace || !settings.outputDir.trim()) { setFreeSpace(null); return; }
+    void api.exportFreeSpace(settings.outputDir)
+      .then((info) => { if (alive) setFreeSpace(info); })
+      .catch(() => { if (alive) setFreeSpace(null); });
+    return () => { alive = false; };
+  }, [settings.outputDir]);
   const range = exportRange(seq, settings);
+  const perTrackPaths = useMemo(() => perTrackOutputPaths(seq, settings), [seq, settings]);
+  const size = estimateFileSize(settings, range.seconds, perTrackPaths?.length || 1);
+  const checklist = useMemo(
+    () => [...baseChecklist, ...freeSpaceChecks(size.bytes, freeSpace)],
+    [baseChecklist, size.bytes, freeSpace],
+  );
+  const blocked = checklistBlocks(checklist);
   const container = exportContainer(settings);
   const cinfo = CONTAINERS[container];
   const audioOnly = cinfo.audioOnly;
@@ -310,8 +329,6 @@ function SettingsView(p: SettingsViewProps) {
   /** H.264 / H.265 with a quality setting (MP4, MKV). */
   const h26x = mp4 || mkv;
   const vEnc = videoEncoder(settings);
-  const perTrackPaths = useMemo(() => perTrackOutputPaths(seq, settings), [seq, settings]);
-  const size = estimateFileSize(settings, range.seconds, perTrackPaths?.length || 1);
   const maxCh = useMemo(() => maxSourceChannels(flattenSequence(seq, p.sequences, media), media), [seq, media, p.sequences]);
   const surroundOk = maxCh >= 6;
   const hasSubs = sequenceHasSubtitles(seq);
@@ -561,6 +578,42 @@ function SettingsView(p: SettingsViewProps) {
               <label>Sample rate</label>
               <div className="ctl"><Select value={String(settings.sampleRate)} options={sampleRateOptions} onChange={(v) => update({ sampleRate: Number(v) })} /></div>
             </div>
+            <div className="xd-row">
+              <label>Loudness</label>
+              <div className="ctl">
+                <Toggle
+                  checked={!!settings.normalizeLoudness}
+                  onChange={(v) => update({ normalizeLoudness: v, ...(v && settings.loudnessTargetLufs === undefined ? { loudnessTargetLufs: DEFAULT_LOUDNESS_TARGET_LUFS } : {}) })}
+                  label={<span className="text-sm">Normalize (two-pass loudnorm)</span>}
+                  title="Measures integrated loudness on pass 1 and applies linear EBU R128 normalization on pass 2"
+                  data-testid="export-normalize-loudness"
+                />
+              </div>
+            </div>
+            {settings.normalizeLoudness ? (
+              <div className="xd-row">
+                <label>Target</label>
+                <div className="ctl">
+                  <Select
+                    value={LOUDNESS_PRESETS.some((pr) => pr.targetLufs === (settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS))
+                      ? String(settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS)
+                      : 'custom'}
+                    options={[...LOUDNESS_PRESETS.map((pr) => ({ value: String(pr.targetLufs), label: pr.label })), { value: 'custom', label: 'Custom' }]}
+                    onChange={(v) => { if (v !== 'custom') update({ loudnessTargetLufs: Number(v) }); }}
+                    data-testid="export-loudness-preset"
+                  />
+                  <NumberField
+                    value={settings.loudnessTargetLufs ?? DEFAULT_LOUDNESS_TARGET_LUFS}
+                    min={LOUDNESS_TARGET_MIN}
+                    max={LOUDNESS_TARGET_MAX}
+                    step={0.5}
+                    precision={1}
+                    unit="LUFS"
+                    onChange={(v) => update({ loudnessTargetLufs: clampLoudnessTarget(v) })}
+                  />
+                </div>
+              </div>
+            ) : null}
           </section>
 
           <section className="xd-section">

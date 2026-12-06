@@ -11,6 +11,7 @@ import {
 } from '../../shared/projectWire';
 import { parseSubtitles } from '../../shared/subtitles';
 import { uid } from '../../shared/ids';
+import { nextProxy } from '../../shared/proxyState';
 import { PROBE_REVISION } from '../../shared/media';
 import { stripProjectExtension } from '../../shared/productIdentity';
 import { useStore } from './store';
@@ -327,8 +328,16 @@ export async function startProxy(mediaId: ID): Promise<JobInfo | null> {
   if (noFfmpeg) throw new Error(noFfmpeg);
   // A proxy carries every audio stream (electron/media/proxy.ts), so it is not tied to one. `audioStream` is the one a
   // fallback proxy keeps when FFmpeg cannot proxy every stream: the preferred stream (Source Monitor, new clips).
-  st.setProxy(mediaId, { status: 'queued', progress: 0 });
-  return api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
+  st.setProxy(mediaId, nextProxy(m.proxy, { type: 'requested' }));
+  try {
+    return await api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
+  } catch (e) {
+    const latest = useStore.getState().project.media[mediaId];
+    if (latest) {
+      useStore.getState().setProxy(mediaId, nextProxy(latest.proxy, { type: 'startFailed', error: e instanceof Error ? e.message : String(e) }));
+    }
+    throw e;
+  }
 }
 
 /** Queue a proxy when proxies are on and the preview cannot decode the original (errors mark the proxy failed). */
@@ -792,12 +801,16 @@ async function writeAutosaveFile(snap: WriteSnapshot, write: () => Promise<SaveR
 }
 
 /**
- * Save the project to `path` (default: its current path). Saves are queued: each one snapshots the project when its
- * turn comes, so a save pressed twice writes the newest content last. The project is marked saved only at the
- * revision that was written: edits committed during the serialization slices / IPC write keep it dirty.
+ * Save the project to `path` (default: its current path). Saves are queued: each one binds to the project
+ * (`projectId` and `loadedRevision`) that was open when Save was requested (#179 section 1), and snapshots
+ * that project when its turn comes. If a different project was loaded or created while the save waited in the
+ * queue, the stale save is dropped rather than writing the new project into the old file.
  */
 export function saveProject(path?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
-  const run = saveQueue.then(() => saveNow(path));
+  const req = useStore.getState();
+  const requestedPath = path ?? req.projectPath;
+  const bound = { projectId: req.project.id, loadedRevision: req.loadedRevision, path: requestedPath };
+  const run = saveQueue.then(() => saveNow(bound));
   saveQueue = run.catch(() => undefined);
   return run;
 }
@@ -812,16 +825,23 @@ function projectToSave(project: Project): Project {
   return { ...project, modifiedAt: Date.now() };
 }
 
-async function saveNow(path?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+async function saveNow(bound: { projectId: ID; loadedRevision: number; path: string | null }): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
   const api = recutApi();
   if (!api) return { ok: false, error: 'IPC unavailable' };
   // An autosave main is writing lands first (it holds no newer content than this save's snapshot; see writeAutosaveFile).
   while (autosaveWriting) await autosaveWriting.catch(() => undefined);
   const st = useStore.getState();
-  const target = path ?? st.projectPath;
+  if (st.project.id !== bound.projectId || st.loadedRevision !== bound.loadedRevision) {
+    return { ok: false, error: 'Project changed before save started' };
+  }
+  const target = bound.path ?? st.projectPath;
   if (!target) return { ok: false, error: 'No project path' };
+  // Never write an in-flight transient drag value as a clean save (#179 section 2): write the committed base
+  // while a transaction is open, and keep the project dirty if the live project differs.
+  const baseProject = st.transaction ?? st.project;
+  const hadTransaction = st.transaction !== null;
   const revision = st.revision;
-  const project = projectToSave(st.project);
+  const project = projectToSave(baseProject);
   const snap: WriteSnapshot = { projectId: st.project.id, loadedRevision: st.loadedRevision, revision };
   let finish!: () => void;
   savingNow = { snap, done: new Promise<void>((r) => { finish = r; }) };
@@ -834,7 +854,8 @@ async function saveNow(path?: string): Promise<{ ok: true; path: string } | { ok
         : await api.saveProject(target, project);
     if (res.ok) {
       lastSaved = snap;
-      useStore.getState().markSaved(res.path, revision);
+      if (!hadTransaction) useStore.getState().markSaved(res.path, revision);
+      else useStore.getState().markSaved(res.path, revision - 1); // keep dirty while transient drag continues
       const after = useStore.getState();
       // Edits made while the save ran keep the project dirty: make sure an autosave newer than this file holds them.
       if (after.dirty && after.revision !== revision && after.loadedRevision <= revision) autosaveAfterSave(after.project.id, after.loadedRevision);

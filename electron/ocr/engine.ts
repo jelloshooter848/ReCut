@@ -244,8 +244,14 @@ export async function createOcrPool(opts: OcrPoolOptions): Promise<OcrPool> {
         (r) => { job.resolve(r); if (t.alive) idle.push(t); pump(); },
         (e: Error) => {
           job.reject(terminated ?? e);
-          if (t.alive) { idle.push(t); pump(); }
-          // A dead worker is not replaced: the job fails, and the caller decides (an OCR job stops on error).
+          if (t.alive) {
+            idle.push(t);
+            pump();
+          } else if (!threads.some((w) => w.alive)) {
+            // All workers are dead: drain remaining queued work instead of hanging the OCR job (#179 section 16).
+            const fatal = terminated ?? e;
+            for (const q of queue.splice(0)) q.reject(fatal);
+          }
         },
       );
     }

@@ -29,6 +29,7 @@ import { getActiveTransport, getActiveTransportId, shuttle, type Transport } fro
 import { requestNewProject, requestOpenProject, requestSave, requestSaveAs } from './project';
 import { confirm, promptText } from './dialogs/ConfirmDialog';
 import { openSpeedDialog } from './dialogs/SpeedDialog';
+import { openNormalizeLoudnessDialog } from './dialogs/NormalizeLoudnessDialog';
 import { openSequenceDialog } from './dialogs/NewSequenceDialog';
 import { openOcrLanguages } from '@/ocr/ocrUi';
 import { openWhisperModels } from '@/whisper/whisperUi';
@@ -44,6 +45,7 @@ export const EXTRA_COMMAND_IDS = {
   nudgeLeft5: 'edit.nudgeLeft5',
   nudgeRight5: 'edit.nudgeRight5',
   speedDuration: 'clip.speedDuration',
+  normalizeLoudness: 'clip.normalizeLoudness',
   toolHand: 'tool.hand',
   toggleSnapping: 'view.toggleSnapping',
   importSubtitles: 'file.importSubtitles',
@@ -72,6 +74,7 @@ const EXTRA_META: Record<string, { title: string; category: string; keys: string
   [EXTRA_COMMAND_IDS.nudgeLeft5]: { title: 'Nudge Selection Left 5 Frames', category: 'Editing', keys: ['Alt+Shift+ArrowLeft'] },
   [EXTRA_COMMAND_IDS.nudgeRight5]: { title: 'Nudge Selection Right 5 Frames', category: 'Editing', keys: ['Alt+Shift+ArrowRight'] },
   [EXTRA_COMMAND_IDS.speedDuration]: { title: 'Speed / Duration…', category: 'Editing', keys: ['Ctrl+R'] },
+  [EXTRA_COMMAND_IDS.normalizeLoudness]: { title: 'Normalize Loudness…', category: 'Editing', keys: [] },
   [EXTRA_COMMAND_IDS.toolHand]: { title: 'Hand Tool', category: 'Tools', keys: ['H'] },
   [EXTRA_COMMAND_IDS.toggleSnapping]: { title: 'Toggle Snapping', category: 'View & Panels', keys: ['S'] },
   [EXTRA_COMMAND_IDS.importSubtitles]: { title: 'Import Subtitles…', category: 'File', keys: [] },
@@ -519,6 +522,7 @@ export function buildEditingCommands(): CommandInput[] {
       if (ids.length) S().select(ids); else toast('warn', 'Could not paste here (target tracks locked?)');
     }, hasSeq),
     cmd(X.speedDuration, () => openSpeedDialog(), () => hasSeq() && hasClipSelection()),
+    cmd(X.normalizeLoudness, () => openNormalizeLoudnessDialog(), () => hasSeq() && hasClipSelection()),
     cmd(X.extractCentreChannel, () => { const seq = seqNow(); if (seq) runExtractCentreChannel(seq.id, selectedClips(S())[0]?.id); }, () => hasSeq() && hasClipSelection()),
     // ---- nested sequences (Roadmap §8) ----
     cmd(X.makeCompoundClip, () => { const seq = seqNow(); if (seq) S().makeCompoundClip(seq.id); }, () => hasSeq() && hasClipSelection()),

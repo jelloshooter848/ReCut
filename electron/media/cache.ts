@@ -23,8 +23,32 @@ import { fingerprintFile } from './identity';
 import { envVar } from '../env';
 
 /** `ids`: the content-key index (legacy key -> content key, see cacheKeysForPath). */
-export type CacheSubdir = 'thumbs' | 'waves' | 'proxies' | 'scenes' | 'ocr' | 'ids' | 'whisper';
-export const CACHE_SUBDIRS: CacheSubdir[] = ['thumbs', 'waves', 'proxies', 'scenes', 'ocr', 'ids', 'whisper'];
+export type CacheSubdir = 'thumbs' | 'waves' | 'proxies' | 'scenes' | 'ocr' | 'ids' | 'whisper' | 'loudness';
+export const CACHE_SUBDIRS: CacheSubdir[] = ['thumbs', 'waves', 'proxies', 'scenes', 'ocr', 'ids', 'whisper', 'loudness'];
+
+export const CACHE_SUBDIR_LABELS: Record<CacheSubdir, string> = {
+  proxies: 'Proxies',
+  thumbs: 'Thumbnails',
+  waves: 'Waveforms',
+  scenes: 'Shot detection',
+  ocr: 'Subtitle OCR',
+  whisper: 'Transcripts',
+  loudness: 'Loudness measurements',
+  ids: 'File index',
+};
+
+export interface CacheSubdirStat {
+  subdir: CacheSubdir;
+  label: string;
+  bytes: number;
+  files: number;
+}
+
+export interface CacheStats {
+  dir: string;
+  totalBytes: number;
+  subdirs: CacheSubdirStat[];
+}
 
 let configuredDir: string | null = null;
 
@@ -189,21 +213,57 @@ export async function removeQuietly(p: string): Promise<void> {
   try { await fsp.rm(p, { force: true }); } catch { /* ignore */ }
 }
 
-/** Approximate total size of the cache in bytes (walks the tree). */
-export async function cacheSizeBytes(): Promise<number> {
-  const root = getCacheDir();
-  let total = 0;
-  async function walk(dir: string): Promise<void> {
+async function dirStats(dir: string): Promise<{ bytes: number; files: number }> {
+  let bytes = 0;
+  let files = 0;
+  async function walk(cur: string): Promise<void> {
     let entries: fs.Dirent[];
-    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fsp.readdir(cur, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
-      const p = path.join(dir, e.name);
+      const p = path.join(cur, e.name);
       if (e.isDirectory()) await walk(p);
       else if (e.isFile()) {
-        try { total += (await fsp.stat(p)).size; } catch { /* ignore */ }
+        try { bytes += (await fsp.stat(p)).size; files++; } catch { /* ignore */ }
       }
     }
   }
-  await walk(root);
-  return total;
+  await walk(dir);
+  return { bytes, files };
+}
+
+/** Approximate total size of the cache in bytes (walks the tree). */
+export async function cacheSizeBytes(): Promise<number> {
+  return (await dirStats(getCacheDir())).bytes;
+}
+
+/** Per-subfolder breakdown of cache disk usage (#182). */
+export async function cacheStats(): Promise<CacheStats> {
+  const dir = getCacheDir();
+  const displayOrder: CacheSubdir[] = ['proxies', 'thumbs', 'waves', 'scenes', 'ocr', 'whisper', 'loudness', 'ids'];
+  const subdirs = await Promise.all(
+    displayOrder.map(async (subdir): Promise<CacheSubdirStat> => {
+      const s = await dirStats(path.join(dir, subdir));
+      return { subdir, label: CACHE_SUBDIR_LABELS[subdir], bytes: s.bytes, files: s.files };
+    }),
+  );
+  const totalBytes = subdirs.reduce((sum, s) => sum + s.bytes, 0);
+  return { dir, totalBytes, subdirs };
+}
+
+/**
+ * Remove all cached files inside the cache subfolders (#182).
+ * Refuses while background jobs are running so active FFmpeg/proxy/scene writes are never disrupted.
+ */
+export async function clearCacheDir(hasActiveJobs: () => boolean): Promise<{ ok: true; freedBytes: number } | { ok: false; error: string }> {
+  if (hasActiveJobs()) {
+    return { ok: false, error: 'Cannot clear cache while background jobs are running. Wait for them to finish or cancel them first.' };
+  }
+  const before = await cacheSizeBytes();
+  const root = getCacheDir();
+  await Promise.all(
+    CACHE_SUBDIRS.map((sub) => fsp.rm(path.join(root, sub), { recursive: true, force: true }).catch(() => undefined)),
+  );
+  resetContentKeyMemo();
+  const after = await cacheSizeBytes();
+  return { ok: true, freedBytes: Math.max(0, before - after) };
 }

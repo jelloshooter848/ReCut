@@ -16,21 +16,22 @@ import { arrayEq, jobEq, useJobsSelect } from './useJobsSelect';
 
 const KIND_ICON: Record<JobKind, LucideIcon> = {
   probe: Search, proxy: FileVideo, waveform: AudioWaveform, sceneDetect: Clapperboard, suggestScenes: Clapperboard, export: Film, thumbnails: Images, transcribe: Mic,
-  ocr: ScanText, download: Download, channelProxy: AudioWaveform, collect: FolderInput,
+  ocr: ScanText, download: Download, channelProxy: AudioWaveform, collect: FolderInput, loudness: AudioWaveform,
 };
 const KIND_LABEL: Record<JobKind, string> = {
   probe: 'Probe', proxy: 'Proxy', waveform: 'Waveform', sceneDetect: 'Shot detection', suggestScenes: 'Suggest scenes', export: 'Export', thumbnails: 'Thumbnails', transcribe: 'Transcribe',
-  ocr: 'OCR', download: 'Download', channelProxy: 'Preview audio', collect: 'Collect',
+  ocr: 'OCR', download: 'Download', channelProxy: 'Preview audio', collect: 'Collect', loudness: 'Loudness',
 };
 const STATUS_BADGE: Record<JobStatus, { label: string; cls: string }> = {
   queued: { label: 'Queued', cls: 'dim' },
   running: { label: 'Running', cls: '' },
+  canceling: { label: 'Canceling', cls: 'warn' },
   done: { label: 'Done', cls: 'ok' },
   failed: { label: 'Failed', cls: 'danger' },
   canceled: { label: 'Canceled', cls: 'dim' },
 };
 
-const isActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running';
+const isActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running' || j.status === 'canceling';
 
 /** Re-renders once per second while `on`, for elapsed/ETA readouts. */
 function useClock(on: boolean): number {
@@ -76,7 +77,7 @@ export function JobsTab() {
         <span className="text-dim text-sm ellipsis" data-testid="jobs-summary">{headline}</span>
         <div className="ml-auto row gap-2">
           <Button size="sm" icon={Ban} disabled={!(summary.running + summary.queued)} title="Cancel every queued and running job"
-            onClick={() => { for (const j of selectActive()) api?.cancelJob(j.id); }}>Cancel all</Button>
+            onClick={() => { for (const j of selectActive()) void api?.cancelJob(j.id).catch(() => {}); }}>Cancel all</Button>
           <Button size="sm" icon={Trash2} disabled={!summary.finished} title="Remove finished, failed and canceled jobs from the list"
             onClick={() => api?.clearJobs()} data-testid="jobs-clear">Clear finished</Button>
         </div>

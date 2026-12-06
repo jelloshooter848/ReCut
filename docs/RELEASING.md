@@ -617,3 +617,20 @@ Before this standard, CI published every branch build as `v0.1.0-win.<run>` ("Re
 and until 7 October 2026 it published every non-release build as a dev prerelease `v<version>-dev.<run>`. Neither
 kind is created any more, and neither tag pattern starts a build. The existing ones still exist; the owner may delete
 them (release and tag) from the GitHub Releases page; agents must not.
+
+## Updating pinned FFmpeg downloads
+
+Every platform's FFmpeg download script pins immutable release URLs and checks their SHA-256 before extracting
+([#185](https://github.com/jelloshooter848/ReCut/issues/185)):
+
+- **Windows** (`scripts/windows/get-ffmpeg.ps1`): pinned to versioned release archives from `GyanD/codexffmpeg` (primary)
+  and end-of-month `BtbN/FFmpeg-Builds` releases (fallback).
+- **Linux** (`scripts/linux/get-ffmpeg.sh`): pinned to end-of-month `BtbN/FFmpeg-Builds` releases (retained permanently).
+- **macOS** (`scripts/mac/get-ffmpeg.sh`): pinned to `jellyfin-ffmpeg` portable arm64 and x64 releases plus `COPYING.GPLv3`.
+
+To bump a platform's FFmpeg version:
+
+1. Pick an immutable release tag (never `latest` or a rolling branch archive).
+2. Download the archive (or read the official GitHub asset `digest` / `checksums.sha256`) and verify its SHA-256 locally.
+3. Update the URL and SHA-256 entry in the platform's script, keeping the GPL licence and build-record checks intact.
+4. Run the platform's CI gate (and `tests/unit/release-workflow.test.ts`) to verify extraction, smoke test, and codecs (`libx264`, `libx265`, `libass`).

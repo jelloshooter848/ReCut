@@ -19,7 +19,7 @@ export default defineConfig({
   build: {
     outDir: 'dist/renderer',
     emptyOutDir: true,
-    target: 'chrome128',
+    target: 'chrome156',
     sourcemap: true,
   },
   server: { port: 5173, strictPort: true },

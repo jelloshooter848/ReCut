@@ -24,7 +24,12 @@ export function toast(kind: ToastKind, text: string, timeout = kind === 'error' 
   const id = nextId++;
   toasts = [...toasts.slice(-5), { id, kind, text, createdAt: Date.now(), timeout, ...(action ? { action } : {}) }];
   emit();
-  if (timeout > 0) window.setTimeout(() => dismissToast(id), timeout);
+  if (timeout > 0) {
+    const t = globalThis.setTimeout(() => dismissToast(id), timeout);
+    if (typeof t === 'object' && t && 'unref' in t && typeof (t as { unref?: () => void }).unref === 'function') {
+      (t as { unref: () => void }).unref();
+    }
+  }
   return id;
 }
 /** Run a toast's action and dismiss it. */

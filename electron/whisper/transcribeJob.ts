@@ -381,6 +381,7 @@ export function startTranscribeJob(queue: JobQueue, req: TranscribeRequest, ctx:
     kind: 'transcribe',
     title: transcribeJobTitle(req),
     mediaId: req.mediaId,
+    meta: { model: req.model },
     run: (jc) => runTranscribe(req, ctx, jc),
   });
   trackInFlight(queue, inFlightTranscribe, key, job.id);

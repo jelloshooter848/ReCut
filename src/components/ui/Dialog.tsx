@@ -32,6 +32,12 @@ function enterIsLocal(el: HTMLElement | null): boolean {
   return role === 'button' || role === 'checkbox' || role === 'switch' || role === 'menuitem' || role === 'option' || role === 'tab';
 }
 
+/** Elements whose own Escape behaviour wins over closing the surrounding dialog (#179 section 9). */
+function escapeIsLocal(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  return !!el.closest('[data-dialog-escape="local"]');
+}
+
 function visible(n: HTMLElement): boolean { return n.offsetParent !== null || n.getClientRects().length > 0; }
 
 /** The enabled primary footer button of a dialog element, if any. */
@@ -80,7 +86,10 @@ export function Dialog({ open, title, onClose, children, footer, width, closeOnB
     };
     const onKey = (e: KeyboardEvent) => {
       if (!isTopmost()) return;
-      if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); onCloseRef.current(); return; }
+      if (e.key === 'Escape') {
+        if (escapeIsLocal(e.target as HTMLElement | null)) return;
+        e.stopPropagation(); e.preventDefault(); onCloseRef.current(); return;
+      }
       if (e.key === 'Tab' && el) {
         const nodes = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(visible);
         if (!nodes.length) { e.preventDefault(); return; }

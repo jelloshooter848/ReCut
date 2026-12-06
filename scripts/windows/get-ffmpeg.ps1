@@ -13,10 +13,19 @@ param([string]$Dest = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Release builds only: FFmpeg development ("master") builds have shipped encoder bugs that hang exports.
+# Each source is pinned to an immutable release asset and verified against its recorded SHA-256 (#185).
+# See docs/RELEASING.md for how to bump these pins.
 $sources = @(
-  'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',                                   # current stable release (GPL, includes libx264)
-  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-gpl-9.0.zip',  # fallback: 9.0 release branch
-  'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip'   # fallback: 8.1 release branch
+  @{
+    Url    = 'https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-essentials_build.zip'
+    Sha256 = '8748283d821613d930b0e7be685aaa9df4ca6f0ad4d0c42fd02622b3623463c6'
+    Note   = 'gyan.dev FFmpeg 8.1 release essentials'
+  },
+  @{
+    Url    = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1.zip'
+    Sha256 = '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264'
+    Note   = 'BtbN FFmpeg-Builds monthly pinned 8.1.3 win64 GPL'
+  }
 )
 # Files this script writes next to the executables (removed first, so a previous build's files never linger).
 $extraFiles = @('FFMPEG-LICENSE.txt', 'FFMPEG-README.txt', 'FFMPEG-BUILD.txt')
@@ -38,9 +47,9 @@ function Find-BuildFile([string]$root, [string]$buildDir, [string[]]$names) {
 # Where to get the source corresponding to this build, from the download URL and `ffmpeg -version`.
 function Get-SourceInfo([string]$url, [string]$versionString) {
   $lines = @()
-  if ($url -match 'gyan\.dev') {
+  if ($url -match 'gyan\.dev|GyanD/codexffmpeg') {
     $rel = if ($versionString -match '^n?(\d+(?:\.\d+)*)') { $Matches[1] } else { $null }
-    $lines += 'Build provider: gyan.dev (Gyan Doshi), "release essentials" build.'
+    $lines += 'Build provider: gyan.dev (Gyan Doshi / GyanD/codexffmpeg), "release essentials" build.'
     $lines += 'Build page (build scripts, configuration and library list): https://www.gyan.dev/ffmpeg/builds/'
     if ($rel) {
       $lines += "FFmpeg $rel release source: https://ffmpeg.org/releases/ffmpeg-$rel.tar.xz"
@@ -49,10 +58,9 @@ function Get-SourceInfo([string]$url, [string]$versionString) {
     }
     $lines += 'The external libraries compiled into this build (libx264 and others) and their versions are listed in'
     $lines += 'FFMPEG-README.txt and in the "configuration:" line below; each library''s source is available from its project.'
-  } elseif ($url -match 'BtbN/FFmpeg-Builds') {
+  } elseif ($url -match '(BtbN|FFmpeg-Builds)/FFmpeg-Builds') {
     $lines += 'Build provider: BtbN/FFmpeg-Builds (GitHub), win64 GPL build.'
-    $lines += 'Downloaded from the rolling "latest" release: https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest'
-    $lines += 'Dated releases (the date at the end of the version string is the build date): https://github.com/BtbN/FFmpeg-Builds/releases'
+    $lines += 'Pinned dated release: https://github.com/BtbN/FFmpeg-Builds/releases'
     $lines += 'Build scripts (they pin every library''s source revision): https://github.com/BtbN/FFmpeg-Builds'
     if ($versionString -match '-g([0-9a-f]{7,40})(?:-|$)') {
       $c = $Matches[1]
@@ -75,10 +83,17 @@ function Get-SourceInfo([string]$url, [string]$versionString) {
 $zip = Join-Path ([IO.Path]::GetTempPath()) "recut-ffmpeg-$PID.zip"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "recut-ffmpeg-$PID"
 $errors = @()
-foreach ($url in $sources) {
+foreach ($srcEntry in $sources) {
+  $url = $srcEntry.Url
+  $expectedSha = $srcEntry.Sha256.ToLowerInvariant()
   try {
     Write-Host "[ReCut] Downloading FFmpeg from $url"
     Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+    $actualSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -ne $expectedSha) {
+      throw "SHA-256 mismatch: expected $expectedSha, got $actualSha (refusing unverified archive)"
+    }
+    Write-Host "[ReCut] SHA-256 ok: $actualSha"
     if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
@@ -132,6 +147,7 @@ foreach ($url in $sources) {
       'The licence text that came with the build is in FFMPEG-LICENSE.txt.',
       '',
       "Downloaded from: $url",
+      "Archive SHA-256: $actualSha",
       "Build name:      $buildName",
       "FFmpeg version:  $versionString",
       "Licence file:    FFMPEG-LICENSE.txt (copied from $($licence.Name) in the archive)",

@@ -91,7 +91,7 @@ export async function runSuggestScenes(req: SuggestScenesRequest, ctx: JobRunCon
   const wave = await audioP;
   const audioLinks = shots.slice(1).map((s) => (wave ? audioLink({ rate: wave.rate, peaks: wave.peaks }, s.start) : null));
   ctx.setProgress(1, `${shots.length} shots compared`);
-  return { hists, audioLinks };
+  return { hists, audioLinks, ...(req.shotKey !== undefined ? { shotKey: req.shotKey } : {}) };
 }
 
 const inFlight: InFlight = new WeakMap();

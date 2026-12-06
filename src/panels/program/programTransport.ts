@@ -48,9 +48,6 @@ export function createProgramTransport(deps: ProgramTransportDeps): Transport {
     deps.player()?.play();
   };
   const pause = (): void => { deps.player()?.pause(); };
-  /** One-shot Play In→Out watcher (cleared by any new playInToOut / when playback stops). */
-  let stopWatch: (() => void) | null = null;
-  const clearWatch = () => { stopWatch?.(); stopWatch = null; };
   const isPlaying = (): boolean => deps.player()?.isPlaying ?? false;
 
   return {
@@ -85,25 +82,18 @@ export function createProgramTransport(deps: ProgramTransportDeps): Transport {
     playInToOut() {
       const s = seq();
       if (!s || s.view.inPoint === null || s.view.outPoint === null || s.view.outPoint <= s.view.inPoint) { play(); return; }
-      clearWatch();
       const p = deps.player();
       if (deps.loopOn?.() ?? true) {
         deps.setLoop(true);
-        p?.setLoopRange(s.view.inPoint, s.view.outPoint);
+        p?.setPlayMode({ kind: 'loop', inF: s.view.inPoint, outF: s.view.outPoint });
         seekFrame(s.view.inPoint);
         play();
         return;
       }
-      // Loop off: play once from In and stop on the last frame before Out.
-      const outF = s.view.outPoint;
+      // Loop off: play forward once from In and stop at Out-1 (player owns PlayMode and normalizes negative rate, #179 section 12).
+      p?.setPlayMode({ kind: 'once', inF: s.view.inPoint, outF: s.view.outPoint });
       seekFrame(s.view.inPoint);
       play();
-      if (!p) return;
-      const offFrame = p.onFrame((f) => {
-        if (f >= outF - 1) { clearWatch(); pause(); seekFrame(Math.max(s.view.inPoint ?? 0, outF - 1)); }
-      });
-      const offState = p.onStateChange((ps) => { if (!ps.playing) clearWatch(); });
-      stopWatch = () => { offFrame(); offState(); };
     },
     isPlaying,
   };

@@ -703,7 +703,7 @@ opencollective-postinstall) is not shipped; they are listed because they are tes
 | Package | Version | Licence | Source |
 |---|---|---|---|
 | bmp-js | 0.1.0 | MIT | https://github.com/shaozilee/bmp-js |
-| electron | 33.4.11 | MIT | https://github.com/electron/electron |
+| electron | 45.6.1 | MIT | https://github.com/electron/electron |
 | idb-keyval | 6.3.0 | Apache-2.0 | https://github.com/jakearchibald/idb-keyval |
 | immer | 10.2.0 | MIT | https://github.com/immerjs/immer |
 | is-url | 1.2.4 | MIT | https://github.com/segmentio/is-url |
@@ -751,7 +751,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### electron 33.4.11 (MIT)
+#### electron 45.6.1 (MIT)
 
 ```text
 Copyright (c) Electron contributors

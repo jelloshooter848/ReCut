@@ -23,7 +23,7 @@ import { activeSequence, activeSequenceDuration, originalTimecode } from '@/stat
 import type { StoreState } from '@/state/types';
 import { startProxy } from '@/state/mediaActions';
 import { getAudioContext, getPool, resumeAudio } from '@/app/media';
-import { registerTransport, setActiveTransport, shuttle, useActiveTransportId, type Transport } from '@/app/transport';
+import { notifyTransportStarted, notifyTransportStopped, registerTransport, setActiveTransport, shuttle, useActiveTransportId, type Transport } from '@/app/transport';
 import { useLayoutStore } from '@/components/layout/layoutStore';
 import { IconButton, Select, Slider, TimecodeField, openContextMenu, type MenuItem } from '@/components/ui';
 import { isEditableTarget } from '@/keyboard/useShortcuts';
@@ -131,7 +131,7 @@ function RateChip({ playing, rate }: { playing: boolean; rate: number }) {
 
 // ---------------------------------------------------------------- panel
 
-export function ProgramPanel({ zoneId, focused }: PanelProps) {
+export function ProgramPanel({ zoneId, focused, active }: PanelProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -259,6 +259,8 @@ export function ProgramPanel({ zoneId, focused }: PanelProps) {
       const st = useStore.getState();
       if (st.playback.playing !== ps.playing) st.setPlaying(ps.playing);
       if (st.playback.rate !== ps.rate) st.setPlaybackRate(ps.rate);
+      if (ps.playing) notifyTransportStarted('program');
+      else notifyTransportStopped('program');
       setLoopActive(!!ps.loop);
       frameSig.set(ps.frame, true);
     });
@@ -288,6 +290,8 @@ export function ProgramPanel({ zoneId, focused }: PanelProps) {
     return () => { unregister(); transportRef.current = null; };
   }, []);
   useEffect(() => { if (focused) setActiveTransport('program'); }, [focused]);
+  // Pause Program playback when hidden behind another tab in the same zone (e.g. Research workspace, #179 section 12).
+  useEffect(() => { if (!active && playerRef.current?.isPlaying) playerRef.current.pause(); }, [active]);
 
   // ---- player options mirrored from UI state ----
   useEffect(() => {

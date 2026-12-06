@@ -96,9 +96,9 @@ body:
     attributes:
       label: Error output and logs
       description: |
-        ReCut does not write log files. Paste what applies: the full error of a failed job from the Jobs panel (click
-        the error line to expand it), the text of an error dialog, errors from View › Toggle Developer Tools › Console,
-        or terminal output if you started ReCut from a terminal.
+        Use **Help › Copy Diagnostics** in ReCut and paste it here (app version, OS, FFmpeg version, recent errors).
+        You can also open the local log folder with **Help › Show Logs** and attach `recut.log`, or paste the full
+        error of a failed job from the Jobs panel. Logs stay local on your machine unless you share them here.
       render: text
     validations:
       required: false
