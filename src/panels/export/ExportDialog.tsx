@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, FolderOpen, Info, Loader2, Terminal, XCircle } from 'lucide-react';
 import type { ExportSettings, JobInfo, Sequence } from '@shared/model';
-import type { ExportRequest } from '@shared/ipc';
+import type { ExportFreeSpaceInfo, ExportRequest } from '@shared/ipc';
 import { FPS_PRESETS, fpsEquals, fpsLabel, formatSequenceTimecode } from '@shared/time';
 import { allTracks } from '@shared/timeline';
 import { useStore, activeSequence, recutApi, ffmpegUnavailable } from '@/state';
@@ -19,7 +19,7 @@ import { buildExportRequest, transcriptExportTrack } from './request';
 import {
   AC3_SAMPLE_RATES, CRF_MAX, CRF_MIN, CUSTOM, ENCODER_PRESETS, MAX_DIMENSION, MIN_DIMENSION, applyPreset, checklistBlocks, crfLabel,
   effectiveExportFps, estimateEtaSeconds, estimateFileSize, exportChecklist, exportOutputFrames, exportRange, formatBytes,
-  formatDuration, fpsConversionNote, fpsFromOptionValue, type ChecklistTarget,
+  formatDuration, fpsConversionNote, fpsFromOptionValue, freeSpaceChecks, type ChecklistTarget,
   fpsOptionValue, hasInOut, initialExportSettings, loadSavedExportSettings, maxSourceChannels, outputPathFor,
   clampSampleRateForCodec, presetNameFor, presetsFor, sampleRateSupported, saveExportSettings, sanitizeFileName, sequenceHasSubtitles, validateExportSettings,
   audioSummary, perTrackOutputPaths, withFormatExtension,
@@ -298,9 +298,25 @@ function SettingsView(p: SettingsViewProps) {
   const presetName = presetNameFor(settings, presets, chosenPreset);
   const presetOptions = useMemo(() => [...presets.map((x) => ({ value: x.name, label: x.name })), { value: CUSTOM, label: CUSTOM }], [presets]);
   const validation = validateExportSettings(settings);
-  const checklist = useMemo(() => exportChecklist(seq, media, settings, p.projectUsesProxies, p.sequences), [seq, media, settings, p.projectUsesProxies, p.sequences]);
-  const blocked = checklistBlocks(checklist);
+  const baseChecklist = useMemo(() => exportChecklist(seq, media, settings, p.projectUsesProxies, p.sequences), [seq, media, settings, p.projectUsesProxies, p.sequences]);
+  const [freeSpace, setFreeSpace] = useState<ExportFreeSpaceInfo | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const api = recutApi();
+    if (!api?.exportFreeSpace || !settings.outputDir.trim()) { setFreeSpace(null); return; }
+    void api.exportFreeSpace(settings.outputDir)
+      .then((info) => { if (alive) setFreeSpace(info); })
+      .catch(() => { if (alive) setFreeSpace(null); });
+    return () => { alive = false; };
+  }, [settings.outputDir]);
   const range = exportRange(seq, settings);
+  const perTrackPaths = useMemo(() => perTrackOutputPaths(seq, settings), [seq, settings]);
+  const size = estimateFileSize(settings, range.seconds, perTrackPaths?.length || 1);
+  const checklist = useMemo(
+    () => [...baseChecklist, ...freeSpaceChecks(size.bytes, freeSpace)],
+    [baseChecklist, size.bytes, freeSpace],
+  );
+  const blocked = checklistBlocks(checklist);
   const container = exportContainer(settings);
   const cinfo = CONTAINERS[container];
   const audioOnly = cinfo.audioOnly;
@@ -310,8 +326,6 @@ function SettingsView(p: SettingsViewProps) {
   /** H.264 / H.265 with a quality setting (MP4, MKV). */
   const h26x = mp4 || mkv;
   const vEnc = videoEncoder(settings);
-  const perTrackPaths = useMemo(() => perTrackOutputPaths(seq, settings), [seq, settings]);
-  const size = estimateFileSize(settings, range.seconds, perTrackPaths?.length || 1);
   const maxCh = useMemo(() => maxSourceChannels(flattenSequence(seq, p.sequences, media), media), [seq, media, p.sequences]);
   const surroundOk = maxCh >= 6;
   const hasSubs = sequenceHasSubtitles(seq);

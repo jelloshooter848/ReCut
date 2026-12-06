@@ -80,12 +80,18 @@ export const IPC = {
   whisperInstallModelFromFile: 'whisper:installModelFromFile',
   // jobs
   jobsList: 'jobs:list',
+  jobsGetResult: 'jobs:getResult',
   jobsCancel: 'jobs:cancel',
   jobsClear: 'jobs:clear',
+  // cache (#182)
+  cacheStats: 'cache:stats',
+  cacheClear: 'cache:clear',
+  cacheSetDir: 'cache:setDir',
   // export
   exportStart: 'export:start',
   exportCancel: 'export:cancel',
   exportPreviewCommand: 'export:previewCommand',
+  exportFreeSpace: 'export:freeSpace',
   // update notice (shared/update.ts, electron/updateIpc.ts)
   updateStatus: 'update:status',
   updateCheck: 'update:check',
@@ -155,6 +161,30 @@ export interface ProjectBackupInfo {
   projectName: string;
   savedAt: number;
   sizeBytes: number;
+}
+
+/** Per-subfolder cache usage stats (#182). */
+export interface CacheSubdirStat {
+  subdir: string;
+  label: string;
+  bytes: number;
+  files: number;
+}
+export interface CacheStats {
+  dir: string;
+  totalBytes: number;
+  subdirs: CacheSubdirStat[];
+}
+export type CacheClearResult = { ok: true; freedBytes: number } | { ok: false; error: string };
+export type CacheSetDirResult = { ok: true; dir: string } | { ok: false; error: string };
+
+/** Available disk space for export output and temp folders (#186). */
+export interface ExportFreeSpaceInfo {
+  outputDir: string;
+  outputFreeBytes: number | null;
+  tempDir: string;
+  tempFreeBytes: number | null;
+  sameVolume: boolean;
 }
 
 /** Result of `exportSubtitleFile`: refusals (project source, not .srt/.vtt, not absolute) come back as `ok: false`. */
@@ -396,12 +426,23 @@ export interface RecutApi {
   whisperInstallModelFromFile(id: string, path: string): Promise<{ ok: boolean; error?: string }>;
 
   listJobs(): Promise<JobInfo[]>;
+  /** Fetch a finished job's full result on demand after it was omitted from subsequent snapshots (#187). */
+  getJobResult?(id: ID): Promise<unknown>;
   cancelJob(id: ID): Promise<void>;
   clearJobs(): Promise<void>;
+
+  /** Inspect cache disk usage per subfolder (#182). */
+  cacheStats?(): Promise<CacheStats>;
+  /** Delete cached derived media (refuses while background jobs run, #182). */
+  clearCache?(): Promise<CacheClearResult>;
+  /** Change the cache folder (persisted in prefs, #182). */
+  setCacheDir?(dir: string): Promise<CacheSetDirResult>;
 
   startExport(req: ExportRequest): Promise<ExportStartResult>;
   cancelExport(jobId: ID): Promise<void>;
   previewExportCommand(req: ExportRequest): Promise<string[]>;
+  /** Free space on the export output drive and system temp drive (#186). */
+  exportFreeSpace?(outputDir: string): Promise<ExportFreeSpaceInfo>;
 
   /** Collect Project: what a collect with these options would copy, and whether it can start (shared/collect.ts). */
   collectPreflight(req: CollectRequest): Promise<CollectSummary>;

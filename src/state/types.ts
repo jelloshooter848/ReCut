@@ -195,6 +195,8 @@ export interface StoreActions {
    */
   setChannelProxies(id: ID, patch: Record<string, ProxyInfo | null>): void;
   setSceneDetectStatus(id: ID, status: NonNullable<MediaItem['sceneDetectStatus']>): void;
+  /** Quiet (non-undoable, not dirty): mirror of waveform decode status (#188). */
+  setWaveformStatus(id: ID, status: NonNullable<MediaItem['waveformStatus']>): void;
   /** `nameFor` names a new shot from its range (e.g. from the transcript, #144); null keeps the default "Shot NNN". */
   setDetectedScenes(id: ID, boundaries: number[], duration: number, nameFor?: (start: number, end: number) => string | null): void;
   renameDetectedScene(mediaId: ID, sceneId: ID, name: string): void;

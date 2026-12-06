@@ -43,6 +43,8 @@ interface InternalJob {
   lane: Lane;
   waiters: { resolve: (j: JobInfo) => void }[];
   committed: boolean;
+  /** True once a terminal snapshot has delivered `info.result` to subscribers (#187). */
+  resultDelivered: boolean;
   promise?: Promise<void>;
 }
 
@@ -74,6 +76,8 @@ export interface JobQueueOptions {
   transcribeConcurrency?: number;
   /** Minimum ms between snapshot emissions (default 100 → ≤10/sec). */
   throttleMs?: number;
+  /** Maximum finished jobs retained in memory (default 100; oldest evicted on finish, #187). */
+  maxFinishedJobs?: number;
 }
 
 export class JobQueue {
@@ -83,6 +87,7 @@ export class JobQueue {
   private running: Record<Lane, number> = { media: 0, export: 0, background: 0, network: 0, transcribe: 0 };
   private readonly limits: Record<Lane, number>;
   private readonly throttleMs: number;
+  private readonly maxFinishedJobs: number;
   private emitTimer: NodeJS.Timeout | null = null;
   private lastEmit = 0;
   private dirty = false;
@@ -94,6 +99,7 @@ export class JobQueue {
       network: opts.networkConcurrency ?? 2, transcribe: opts.transcribeConcurrency ?? 1,
     };
     this.throttleMs = opts.throttleMs ?? 100;
+    this.maxFinishedJobs = Math.max(1, opts.maxFinishedJobs ?? 100);
   }
 
   /** Enqueue a job. Returns its initial JobInfo snapshot (status 'queued'). */
@@ -117,6 +123,7 @@ export class JobQueue {
       lane: laneFor(spec.kind),
       waiters: [],
       committed: false,
+      resultDelivered: false,
     };
     this.jobs.set(id, job);
     this.order.push(id);
@@ -132,6 +139,31 @@ export class JobQueue {
 
   list(): JobInfo[] {
     return this.order.map((id) => ({ ...this.jobs.get(id)!.info }));
+  }
+
+  /**
+   * Slim snapshot for IPC broadcasts (#187): each finished job's `result` is included only on the
+   * first snapshot after completion; subsequent snapshots omit `result` and set `resultOmitted: true`.
+   * Call `getResult(id)` to fetch a finished job's result later on demand.
+   */
+  broadcastSnapshot(): JobInfo[] {
+    return this.order.map((id) => {
+      const j = this.jobs.get(id)!;
+      if (isTerminal(j.info.status) && j.info.result !== undefined) {
+        if (j.resultDelivered) {
+          const { result: _omitted, ...rest } = j.info;
+          void _omitted;
+          return { ...rest, resultOmitted: true };
+        }
+        j.resultDelivered = true;
+      }
+      return { ...j.info };
+    });
+  }
+
+  /** Fetch a retained finished job's full result on demand (#187). */
+  getResult(id: ID): unknown {
+    return this.jobs.get(id)?.info.result;
   }
 
   /** Resolves when the job reaches a terminal status (done / failed / canceled). */
@@ -290,8 +322,22 @@ export class JobQueue {
     j.cancelFns.length = 0;
     const waiters = j.waiters.splice(0);
     const snap = { ...j.info };
+    this.pruneFinished();
     for (const w of waiters) w.resolve(snap);
     this.scheduleEmit();
+  }
+
+  private pruneFinished(): void {
+    const finishedIds: ID[] = [];
+    for (const id of this.order) {
+      const j = this.jobs.get(id);
+      if (j && isTerminal(j.info.status)) finishedIds.push(id);
+    }
+    const excess = finishedIds.length - this.maxFinishedJobs;
+    if (excess <= 0) return;
+    const drop = new Set(finishedIds.slice(0, excess));
+    for (const id of drop) this.jobs.delete(id);
+    this.order = this.order.filter((id) => !drop.has(id));
   }
 
   private scheduleEmit(): void {
@@ -309,7 +355,7 @@ export class JobQueue {
     if (!this.dirty) return;
     this.dirty = false;
     this.lastEmit = Date.now();
-    const snapshot = this.list();
+    const snapshot = this.broadcastSnapshot();
     for (const cb of this.listeners) {
       try { cb(snapshot); } catch { /* listener errors must not break the queue */ }
     }

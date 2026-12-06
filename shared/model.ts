@@ -552,6 +552,8 @@ export interface JobInfo {
   /** Extra immutable metadata attached at enqueue time (e.g. `{ model }` for whisper transcribe jobs). */
   meta?: Record<string, string>;
   result?: unknown;
+  /** True when a terminal job's `result` was already delivered in an earlier snapshot and omitted here (#187). */
+  resultOmitted?: boolean;
 }
 
 // ------------------------------------------------------------------

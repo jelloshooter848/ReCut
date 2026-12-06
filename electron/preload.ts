@@ -108,12 +108,18 @@ const api: RecutApi & ProjectSaveStreamApi & ProjectAutosaveStreamApi = {
   whisperInstallModelFromFile: (id: string, path: string) => ipcRenderer.invoke(IPC.whisperInstallModelFromFile, id, path),
 
   listJobs: () => ipcRenderer.invoke(IPC.jobsList),
+  getJobResult: (id: ID) => ipcRenderer.invoke(IPC.jobsGetResult, id),
   cancelJob: (id: ID) => ipcRenderer.invoke(IPC.jobsCancel, id),
   clearJobs: () => ipcRenderer.invoke(IPC.jobsClear),
+
+  cacheStats: () => ipcRenderer.invoke(IPC.cacheStats),
+  clearCache: () => ipcRenderer.invoke(IPC.cacheClear),
+  setCacheDir: (dir: string) => ipcRenderer.invoke(IPC.cacheSetDir, dir),
 
   startExport: (req: ExportRequest) => ipcRenderer.invoke(IPC.exportStart, req),
   cancelExport: (jobId: ID) => ipcRenderer.invoke(IPC.exportCancel, jobId),
   previewExportCommand: (req: ExportRequest) => ipcRenderer.invoke(IPC.exportPreviewCommand, req),
+  exportFreeSpace: (outputDir: string) => ipcRenderer.invoke(IPC.exportFreeSpace, outputDir),
   collectPreflight: (req: CollectRequest) => ipcRenderer.invoke(IPC.collectPreflight, req),
   startCollect: (req: CollectRequest) => ipcRenderer.invoke(IPC.collectStart, req),
 

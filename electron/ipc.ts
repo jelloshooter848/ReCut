@@ -30,6 +30,8 @@ import { encodeProjectWire, isAutosaveStreamRef, SAVE_STREAM_IPC as IPC_SAVE, ty
 import * as io from './project/io';
 import { listDatedBackups, writeDatedBackup } from './project/backups';
 import { formatDiagnostics, type LocalLogger } from './logger';
+import { cacheStats, clearCacheDir, setCacheDir } from './media/cache';
+import { exportSpaceInfo } from './fsSpace';
 import os from 'node:os';
 import * as fsApi from './fs';
 import { legacyPathRoots } from '../shared/legacyPaths';
@@ -92,6 +94,7 @@ export interface MediaHandlers {
   whisperInstallModelFromFile(id: string, path: string): Promise<{ ok: boolean; error?: string }>;
 
   listJobs(): Promise<JobInfo[]>;
+  getJobResult?(id: ID): Promise<unknown>;
   cancelJob(id: ID): Promise<void>;
   clearJobs(): Promise<void>;
 
@@ -145,6 +148,7 @@ export function registerMediaIpc(h: MediaHandlers): void {
   ipcMain.handle(IPC.whisperInstallModelFromFile, (_e, id: unknown, p: unknown) =>
     h.whisperInstallModelFromFile(assertWhisperModelId(id), assertAbsolutePath(p)));
   ipcMain.handle(IPC.jobsList, () => h.listJobs());
+  ipcMain.handle(IPC.jobsGetResult, (_e, id: ID) => h.getJobResult?.(assertString(id, 'id')));
   ipcMain.handle(IPC.jobsCancel, (_e, id: ID) => h.cancelJob(assertString(id, 'id')));
   ipcMain.handle(IPC.jobsClear, () => h.clearJobs());
   ipcMain.handle(IPC.exportStart, (_e, req: ExportRequest) => h.startExport(req));
@@ -175,6 +179,8 @@ export interface IpcDeps {
   onRecentChanged?(): void;
   /** Local rotating logger (#183). */
   logger?: LocalLogger;
+  /** True while background jobs are running (refuses clearing cache mid-job, #182). */
+  hasActiveJobs?(): boolean;
 }
 
 function assertString(v: unknown, name: string): string {
@@ -490,6 +496,26 @@ export function registerIpc(deps: IpcDeps): void {
     if (JSON.stringify(before.recentProjects) !== JSON.stringify(next.recentProjects)) deps.onRecentChanged?.();
     return next;
   });
+
+  // --- cache (#182) & export free space (#186) ---
+  ipcMain.handle(IPC.cacheStats, () => cacheStats());
+  ipcMain.handle(IPC.cacheClear, () => clearCacheDir(() => Boolean(deps.hasActiveJobs?.())));
+  ipcMain.handle(IPC.cacheSetDir, async (_e, dir: string) => {
+    const target = assertString(dir, 'dir').trim();
+    if (!target) return { ok: false, error: 'Cache folder path is empty.' };
+    if (deps.hasActiveJobs?.()) {
+      return { ok: false, error: 'Cannot change the cache folder while background jobs are running.' };
+    }
+    try {
+      await ensureDirSafe(target);
+      await io.updatePrefs(userData, { cacheDir: target });
+      setCacheDir(target);
+      return { ok: true, dir: target };
+    } catch (e) {
+      return { ok: false, error: `Could not use cache folder: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  });
+  ipcMain.handle(IPC.exportFreeSpace, (_e, outputDir: string) => exportSpaceInfo(typeof outputDir === 'string' ? outputDir : ''));
 
   // --- fs ---
   ipcMain.handle(IPC.fsStat, (_e, p: string) => fsApi.stat(assertString(p, 'path')));

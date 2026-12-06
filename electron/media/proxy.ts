@@ -16,6 +16,7 @@ import type { JobInfo, MediaProbe } from '@shared/model';
 import type { ProxyRequest } from '@shared/ipc';
 import type { JobQueue, JobRunContext } from '../jobs/jobQueue';
 import { inFlightJob, trackInFlight, type InFlight } from '../jobs/inFlight';
+import { formatDiskSpaceError, isDiskFullError } from '../fsSpace';
 import { cacheKeyForPath, cacheKeysForPath, cacheSubdir, fileExists, findCachedFile, removeQuietly, type MediaCacheKeys } from './cache';
 import { FfmpegError, ffmpegAudioDecoders, ffmpegFileArg, runFfmpeg } from './ffmpeg';
 import { probeMedia } from './probe';
@@ -155,6 +156,7 @@ async function runStillProxy(req: ProxyRequest, probe: MediaProbe, ctx: JobRunCo
     await run.promise;
   } catch (e) {
     await removeQuietly(outPart);
+    if (isDiskFullError(e)) throw new Error(formatDiskSpaceError(e, 'proxy'));
     throw e;
   }
   if (ctx.signal.aborted) {
@@ -369,6 +371,7 @@ async function encodeProxy(req: ProxyRequest, ctx: JobRunContext, out: string, o
     await run.promise;
   } catch (e) {
     await removeQuietly(outPart);
+    if (isDiskFullError(e)) throw new Error(formatDiskSpaceError(e, 'proxy'));
     throw e;
   }
   if (ctx.signal.aborted) {

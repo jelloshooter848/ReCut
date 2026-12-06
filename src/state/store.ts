@@ -884,6 +884,7 @@ export const useStore = create<RecutStore>()((set, get) => {
       });
     },
     setSceneDetectStatus(id, status) { quiet((d) => { const m = d.media[id]; if (m) m.sceneDetectStatus = status; }); },
+    setWaveformStatus(id, status) { quiet((d) => { const m = d.media[id]; if (m && m.waveformStatus !== status) m.waveformStatus = status; }); },
     setDetectedScenes(id, boundaries, duration, nameFor) {
       // Detection results also arrive from a background job (a mirror: not dirty, the job's cache makes them again);
       // edits to the scenes (rename/merge/split) stay undoable and mark the project dirty.

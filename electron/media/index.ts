@@ -36,7 +36,7 @@ import { cacheKeysForPath, setCacheDir } from './cache';
 import { getFfmpegPath, getFfprobePath, setFfmpegPaths } from './ffmpeg';
 import { probeMedia } from './probe';
 import { cancelThumbRequests, getFilmstrip, getThumbnail } from './thumbs';
-import { getWaveform } from './waveform';
+import { cancelAllWaveforms, getWaveform } from './waveform';
 import { lookupCachedProxy, startProxyJob } from './proxy';
 import { startChannelProxyJob } from './channelProxy';
 import { startSceneDetectJob } from './sceneDetect';
@@ -117,6 +117,7 @@ export const mediaHandlers: MediaHandlers = {
   },
 
   async shutdown(): Promise<void> {
+    cancelAllWaveforms();
     jobQueue.cancelAll();
     jobQueue.flush();
     await jobQueue.whenIdle();
@@ -240,7 +241,11 @@ export const mediaHandlers: MediaHandlers = {
   },
 
   async listJobs(): Promise<JobInfo[]> {
-    return jobQueue.list();
+    return jobQueue.broadcastSnapshot();
+  },
+
+  async getJobResult(id: ID): Promise<unknown> {
+    return jobQueue.getResult(id);
   },
 
   async cancelJob(id: ID): Promise<void> {

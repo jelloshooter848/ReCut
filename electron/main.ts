@@ -526,6 +526,7 @@ function startApp(): void {
         isDev,
         onRecentChanged: () => menu?.refresh(),
         logger: logger ?? undefined,
+        hasActiveJobs: () => jobQueue.activeCount > 0,
       });
       // Update notice (opt-in daily check of the latest GitHub release; nothing is downloaded): electron/updateIpc.ts.
       updates = registerUpdateIpc({ userData: ud, broadcast });

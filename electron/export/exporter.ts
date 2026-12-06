@@ -26,6 +26,7 @@ import { CHUNK_MAX_AUDIO_SEGMENTS, CHUNK_MAX_SEGMENTS, planExportChunks, sampleI
 import { exportSourceWarnings, FfmpegProblemCollector, ffmpegInputPaths, planSourceEndChecks, type FfmpegRunProblems } from './ffmpegWarnings';
 import { activeStallLimitMs, createFfmpegWatch, nextFfmpegWatch } from './ffmpegWatch';
 import { checkSourceEnds } from './sourceCheck';
+import { formatDiskSpaceError, isDiskFullError } from '../fsSpace';
 import { envVar } from '../env';
 
 // Canonical form of a path for comparisons (realpath, else realpath(dir)/basename, else path.resolve); renderGraph
@@ -342,19 +343,32 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
     }
     const n = graphs.length;
     let chunks = 1, audioChunks = 1;
-    for (let i = 0; i < n; i++) {
-      const graph = graphs[i];
-      const file = outputs.files[i];
-      const reserved = reserveRenderTemp(graph.outputPath);
-      parts.push({ path: reserved.path, stamp: reserved.stamp, outputPath: graph.outputPath });
-      const fileProgress: ExportProgress | undefined = n > 1 && onProgress
-        ? (p, msg) => onProgress((i + p) / n, `${file.label ?? `File ${i + 1}`} (${i + 1}/${n}): ${msg ?? ''}`.trim())
-        : onProgress;
-      const fileDir = n > 1 ? fs.mkdtempSync(path.join(tmpDir, `file-${i}-`)) : tmpDir;
-      const used = await renderOutputFile(file.req, graph, file.audioTrackId, reserved.path, fileDir, chaptersContent ? chaptersFilePath : null, subtitleFilePath,
-        softSubtitleFilePaths.slice(0, graph.softSubtitles.length), fileProgress, signal, opts, ffmpegRuns);
-      chunks = Math.max(chunks, used.chunks);
-      audioChunks = Math.max(audioChunks, used.audioChunks);
+    // Place chunked export intermediate files beside the output so they use the output drive rather than a
+    // smaller system temp volume (#186); fall back to tmpDir if creating beside the output fails.
+    let chunkRootDir: string | null = null;
+    try {
+      chunkRootDir = fs.mkdtempSync(path.join(path.dirname(graphs[0].outputPath), '.recut-export-chunks-'));
+    } catch {
+      chunkRootDir = null;
+    }
+    try {
+      for (let i = 0; i < n; i++) {
+        const graph = graphs[i];
+        const file = outputs.files[i];
+        const reserved = reserveRenderTemp(graph.outputPath);
+        parts.push({ path: reserved.path, stamp: reserved.stamp, outputPath: graph.outputPath });
+        const fileProgress: ExportProgress | undefined = n > 1 && onProgress
+          ? (p, msg) => onProgress((i + p) / n, `${file.label ?? `File ${i + 1}`} (${i + 1}/${n}): ${msg ?? ''}`.trim())
+          : onProgress;
+        const baseWorkDir = chunkRootDir ?? tmpDir;
+        const fileDir = n > 1 ? fs.mkdtempSync(path.join(baseWorkDir, `file-${i}-`)) : baseWorkDir;
+        const used = await renderOutputFile(file.req, graph, file.audioTrackId, reserved.path, fileDir, chaptersContent ? chaptersFilePath : null, subtitleFilePath,
+          softSubtitleFilePaths.slice(0, graph.softSubtitles.length), fileProgress, signal, opts, ffmpegRuns);
+        chunks = Math.max(chunks, used.chunks);
+        audioChunks = Math.max(audioChunks, used.audioChunks);
+      }
+    } finally {
+      if (chunkRootDir) { try { fs.rmSync(chunkRootDir, { recursive: true, force: true }); } catch { /* best effort */ } }
     }
 
     // FFmpeg exits 0 when a source ends early or has damaged data and the graph pads the clip: check where each
@@ -730,7 +744,8 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
         return;
       }
       const tail = stderrLines.slice(-30).join('\n');
-      reject(new Error(`ffmpeg exited with ${code !== null ? `code ${code}` : `signal ${sig}`}${tail ? `:\n${tail}` : ''}`));
+      const raw = `ffmpeg exited with ${code !== null ? `code ${code}` : `signal ${sig}`}${tail ? `:\n${tail}` : ''}`;
+      reject(new Error(isDiskFullError(raw) ? formatDiskSpaceError(raw, 'export') : raw));
     });
   });
 }

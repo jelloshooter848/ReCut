@@ -4,6 +4,7 @@
  * waveforms to null.
  */
 import type { FilmstripRequest, WaveformData } from '../../shared/ipc';
+import { useStore } from '../state/store';
 
 function api(): Window['recut'] | null {
   if (typeof window === 'undefined') return null;
@@ -220,13 +221,25 @@ export class WaveformCache {
     if (pending) return pending;
     const recut = api();
     if (!recut) return Promise.resolve(null);
+    const setStatus = (status: 'running' | 'ready' | 'failed') => {
+      if (!mediaId) return;
+      try { useStore.getState().setWaveformStatus(mediaId, status); } catch { /* store unavailable in isolated tests */ }
+    };
+    setStatus('running');
     const p = (stream === undefined ? recut.waveform(mediaPath, mediaId) : recut.waveform(mediaPath, mediaId, stream))
       .then((data) => {
         const norm = normalizeWaveform(data);
-        if (norm) this.cache.set(key, norm);
+        // Remember both successes and invalid/empty results for the session (#188).
+        this.cache.set(key, norm);
+        setStatus(norm ? 'ready' : 'failed');
         return norm;
       })
-      .catch(() => null)
+      .catch(() => {
+        // Remember failed decodes for the session so unreadable files are decoded only once (#188).
+        this.cache.set(key, null);
+        setStatus('failed');
+        return null;
+      })
       .finally(() => { this.inflight.delete(key); });
     this.inflight.set(key, p);
     return p;
