@@ -24,6 +24,8 @@ export interface TimecodeFieldProps {
   dropIndicator?: boolean;
   /** Dim style for durations/secondary values. */
   tone?: 'playhead' | 'default';
+  /** Accessible label for screen readers (falls back to title or "Timecode"). */
+  ariaLabel?: string;
 }
 
 export { expandTimecodeDigits };
@@ -49,7 +51,7 @@ export function timecodeFieldText(value: number, fps: Rational, dropIndicator = 
  * "01:00:00:00", "1:00", "1512" = 15 s 12 f, "+24", "-12"), drag to scrub. Typed text is read in the format the
  * field displays: on a drop-frame field "1:00:00:00" / "1000000" mean the label 01:00:00;00 (see parseTimecodeEntry).
  */
-export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity, max = Infinity, disabled, scrub = true, pxPerFrame = 3, className = '', title, dropIndicator = true, tone = 'playhead' }: TimecodeFieldProps) {
+export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity, max = Infinity, disabled, scrub = true, pxPerFrame = 3, className = '', title, dropIndicator = true, tone = 'playhead', ariaLabel }: TimecodeFieldProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState('');
   const [invalid, setInvalid] = useState(false);
@@ -65,12 +67,17 @@ export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity,
     const v = Math.round(clamp(parsed, min, max));
     setEditing(false); onChange(v); onCommit?.(v);
   };
+  const formatted = timecodeFieldText(value, fps, dropIndicator);
+  const accessibleName = ariaLabel ?? title ?? 'Timecode';
 
   return (
     <div
       className={['numfield', 'tcfield', 'mono', tone === 'default' ? 'text-dim' : '', editing ? 'editing' : '', invalid ? 'invalid' : '', className].filter(Boolean).join(' ')}
       style={{ ...(disabled ? { opacity: 0.45 } : null), ...(scrub ? null : { cursor: 'text' }), ...(tone === 'default' ? { color: 'var(--text)' } : null) }}
       title={title} tabIndex={disabled ? -1 : 0}
+      role="spinbutton" aria-label={accessibleName} aria-valuenow={value} aria-valuetext={formatted}
+      aria-valuemin={Number.isFinite(min) ? min : undefined} aria-valuemax={Number.isFinite(max) ? max : undefined}
+      aria-disabled={disabled || undefined}
       onPointerDown={(e) => {
         if (disabled || editing || e.button !== 0) return;
         e.preventDefault();
@@ -99,13 +106,19 @@ export function TimecodeField({ value, fps, onChange, onCommit, min = -Infinity,
           e.stopPropagation();
           return;
         }
-        if (e.key === 'Enter') { e.preventDefault(); startEdit(); }
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startEdit(); }
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const step = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+          const v = Math.round(clamp(value + step, min, max));
+          if (v !== value) { onChange(v); onCommit?.(v); }
+        }
       }}
     >
       {editing ? (
-        <input ref={inputRef} className="mono" value={text} onChange={(e) => { setText(e.target.value); setInvalid(false); }} onBlur={() => { if (editing) commit(); if (invalid) setEditing(false); }} spellCheck={false} />
+        <input ref={inputRef} className="mono" aria-label={accessibleName} value={text} onChange={(e) => { setText(e.target.value); setInvalid(false); }} onBlur={() => { if (editing) commit(); if (invalid) setEditing(false); }} spellCheck={false} />
       ) : (
-        <span>{timecodeFieldText(value, fps, dropIndicator)}</span>
+        <span>{formatted}</span>
       )}
     </div>
   );

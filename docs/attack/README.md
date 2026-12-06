@@ -13,12 +13,18 @@ the record of what was found and why the code looks the way it does. Current ope
 | [editors.md](editors.md) | manual scenarios | P1s (timeline transport, three-point edits, auto-proxy) and most P2/P3 fixed |
 | [ux.md](ux.md) | screenshots in `ux-shots/` | P1s (dialog focus/Enter, shortcut isolation, active monitor) and most P2s fixed |
 
-## Last run: 8 October 2026 (0.8.0, commit 888c4d2)
+## CI coverage
 
-The suites are not in CI. Before this they last ran on 5 October (with stills added on 7 October), before speech-to-text
-(Whisper), MKV export, ProRes / DNxHR / WAV, channel selection, nested sequences, keyframes, Collect, the update notice,
-the transition / fade fixes and the autosave fix. Run on Linux (4 cores), Node 22.22.0, FFmpeg 6.1.1, xvfb, each
-suite on its own; media from `tests/attack/gen-media.sh` (plus the files `v080.test.ts` makes) in the scratch dir.
+- **QA repro (`tests/attack-qa`):** runs on every PR and push in the Linux job of `.github/workflows/windows.yml` (`npx vitest run -c tests/attack-qa/vitest.config.ts`), where the bundled FFmpeg is on `PATH`.
+- **Media attack (`tests/attack`) and performance gate (`npm run perf:check`):** run on pushes to `rc`, weekly on Mondays, and on manual `workflow_dispatch` via `.github/workflows/attack-and-perf.yml`.
+
+## Last run: 6 December 2026 (devJames)
+
+`tests/attack-qa` (vitest): 94/94 passing after updating the four assertions that still checked for the old "sequence" wording replaced by "timeline" (#192).
+
+### Earlier full run: 8 October 2026 (0.8.0, commit 888c4d2)
+
+Before CI coverage was added, the last manual run was on 8 October (0.8.0, commit `888c4d2`), on Linux (4 cores), Node 22.22.0, FFmpeg 6.1.1, xvfb, each suite on its own; media from `tests/attack/gen-media.sh` (plus the files `v080.test.ts` makes) in the scratch dir.
 
 | Suite | Command | Result on main | After this run's changes |
 |---|---|---|---|

@@ -15,7 +15,7 @@ function useProviderAvailability(): Map<string, { available: boolean; reason?: s
   const [map, setMap] = useState(new Map<string, { available: boolean; reason?: string }>());
   useEffect(() => {
     let alive = true;
-    (async () => {
+    void (async () => {
       const next = new Map<string, { available: boolean; reason?: string }>();
       for (const p of getProviders()) {
         let available = false; let reason: string | undefined;

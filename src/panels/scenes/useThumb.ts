@@ -14,7 +14,7 @@ export function useThumb(path: string | undefined, time: number, width: number, 
     if (hit) { setUrl(hit); return; }
     let alive = true;
     setUrl('');
-    const timer = window.setTimeout(() => { thumbs.get(path, time, width, mediaId).then((u) => { if (alive) setUrl(u); }); }, SETTLE_MS);
+    const timer = window.setTimeout(() => { void thumbs.get(path, time, width, mediaId).then((u) => { if (alive) setUrl(u); }).catch(() => {}); }, SETTLE_MS);
     return () => { alive = false; window.clearTimeout(timer); };
   }, [path, time, width, mediaId]);
   return url;

@@ -76,7 +76,7 @@ export function JobsTab() {
         <span className="text-dim text-sm ellipsis" data-testid="jobs-summary">{headline}</span>
         <div className="ml-auto row gap-2">
           <Button size="sm" icon={Ban} disabled={!(summary.running + summary.queued)} title="Cancel every queued and running job"
-            onClick={() => { for (const j of selectActive()) api?.cancelJob(j.id); }}>Cancel all</Button>
+            onClick={() => { for (const j of selectActive()) void api?.cancelJob(j.id).catch(() => {}); }}>Cancel all</Button>
           <Button size="sm" icon={Trash2} disabled={!summary.finished} title="Remove finished, failed and canceled jobs from the list"
             onClick={() => api?.clearJobs()} data-testid="jobs-clear">Clear finished</Button>
         </div>

@@ -27,6 +27,8 @@ export interface NumberFieldProps {
   format?: (v: number) => string;
   /** Override parsing of typed input; return null to reject. */
   parse?: (text: string) => number | null;
+  /** Accessible name when `label` is omitted (falls back to label, title, or unit). */
+  ariaLabel?: string;
 }
 
 /**
@@ -35,7 +37,7 @@ export interface NumberFieldProps {
  */
 export function NumberField({
   value, onChange, onCommit, min = -Infinity, max = Infinity, step = 1, precision = 0, unit, label, disabled, className = '', title,
-  pxPerStep = 2, signed, defaultValue, format, parse,
+  pxPerStep = 2, signed, defaultValue, format, parse, ariaLabel,
 }: NumberFieldProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState('');
@@ -133,10 +135,17 @@ export function NumberField({
     }
   };
 
+  const accessibleName = ariaLabel ?? label ?? title ?? (unit ? `Value (${unit})` : 'Number');
+  const displayed = display(value);
   return (
     <div
       className={['numfield', editing ? 'editing' : '', scrubbing ? 'scrubbing' : '', className].filter(Boolean).join(' ')}
-      title={title} tabIndex={disabled ? -1 : 0} role="spinbutton" aria-valuenow={value} aria-valuemin={Number.isFinite(min) ? min : undefined} aria-valuemax={Number.isFinite(max) ? max : undefined}
+      title={title} tabIndex={disabled ? -1 : 0} role="spinbutton"
+      aria-label={accessibleName}
+      aria-valuenow={value}
+      aria-valuetext={unit ? `${displayed} ${unit}` : format ? displayed : undefined}
+      aria-valuemin={Number.isFinite(min) ? min : undefined} aria-valuemax={Number.isFinite(max) ? max : undefined}
+      aria-disabled={disabled || undefined}
       style={disabled ? { opacity: 0.45 } : undefined}
       onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
       onDoubleClick={() => { if (defaultValue !== undefined && !editing) { onChange(defaultValue); onCommit?.(defaultValue); } }}
@@ -144,9 +153,9 @@ export function NumberField({
     >
       {label ? <span className="nf-label">{label}</span> : null}
       {editing ? (
-        <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} onBlur={commitText} spellCheck={false} />
+        <input ref={inputRef} aria-label={accessibleName} value={text} onChange={(e) => setText(e.target.value)} onBlur={commitText} spellCheck={false} />
       ) : (
-        <span>{display(value)}</span>
+        <span>{displayed}</span>
       )}
       {unit && !editing ? <span className="unit">{unit}</span> : null}
     </div>

@@ -97,7 +97,7 @@ describe('nested sequences: cycles and depth in a hostile file', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     const q = res.project;
-    expect(res.repaired?.join('\n')).toMatch(/nested sequence that contained itself/);
+    expect(res.repaired?.join('\n')).toMatch(/nested timeline that contained itself/);
     expect(clipCount(q), 'clips lost while cutting cycles').toBe(before);
     expect(nestingRepairs(q.sequences, q.sequenceOrder)).toEqual([]);
     const self = q.sequences.A.videoTracks[0].clips.find((x) => x.id === 'self')!;
@@ -160,7 +160,7 @@ describe('nested sequences: cycles and depth in a hostile file', () => {
       expect(res.ok).toBe(true);
       if (!res.ok) return;
       const q = res.project;
-      expect(res.repaired?.join('\n')).toMatch(/nested sequence that would expand to more than [\d,]+ tracks or [\d,]+ clips when flattened made offline/);
+      expect(res.repaired?.join('\n')).toMatch(/nested timeline that would expand to more than [\d,]+ tracks or [\d,]+ clips when flattened made offline/);
       expect(clipCount(q), 'clips lost while cutting').toBe(before);
       for (const id of q.sequenceOrder) {
         const size = flattenedSize(q.sequences, id);

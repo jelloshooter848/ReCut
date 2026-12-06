@@ -227,7 +227,6 @@ export function SourcePanel({ focused, active }: PanelProps) {
     if (resume > 0) sp.seek(resume);
     setTime(sp.currentTime());
     lastReported.current = resume;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadKey]);
 
   // Follow external changes to ui.sourceClip.time (Transcript / Scenes panels) without feedback from our own reports.

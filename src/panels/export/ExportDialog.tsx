@@ -159,7 +159,7 @@ export function ExportDialog() {
     const api = recutApi();
     if (api && !init.outputDir) {
       // Preferences' last export dir, else the user's home directory, as the output directory fallback.
-      Promise.all([api.getPrefs().catch(() => null), api.appInfo().catch(() => null)]).then(([prefs, info]) => {
+      void Promise.all([api.getPrefs().catch(() => null), api.appInfo().catch(() => null)]).then(([prefs, info]) => {
         const dir = prefs?.lastExportDir?.trim() || info?.homeDir || '';
         if (dir) setSettings((s) => (s && !s.outputDir ? { ...s, outputDir: dir } : s));
       });

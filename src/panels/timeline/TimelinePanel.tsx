@@ -173,7 +173,7 @@ function TimelineBody({ seqId, active }: { seqId: ID; active: boolean }) {
   const syncOffsets = useMemo(() => {
     const tracks = [...(seq?.videoTracks ?? []), ...(seq?.audioTracks ?? [])];
     return (syncPrev.current = syncOffsetsByTrack(tracks, linkedSyncOffsets(tracks, fps), syncPrev.current));
-  }, [seq?.videoTracks, seq?.audioTracks, fps]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [seq?.videoTracks, seq?.audioTracks, fps]);
   const media = useStore((s) => s.project.media);
   const isOffline = useCallback((clip: Clip) => { const m = media[clip.mediaId]; return !m || !!m.offline; }, [media]);
   const lookFor = useCallback((clip: Clip): FilterLook => (!filterOn ? 'none' : filterMatches(clip, filters) ? 'none' : filters.mode === 'solo' ? 'hide' : 'dim'), [filterOn, filters]);

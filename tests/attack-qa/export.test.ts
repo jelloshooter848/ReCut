@@ -94,7 +94,7 @@ describe('render graph validation', () => {
     const s = settings({ outputDir: path.dirname(src), fileName: path.basename(src) });
     const req = { sequence: seq, media: { [media.id]: media }, settings: s };
     // Refused at graph level too (runExport goes through buildRenderGraph) ...
-    expect(() => buildRenderGraph(req)).toThrow(/used by the sequence/);
+    expect(() => buildRenderGraph(req)).toThrow(/used by the timeline/);
     // ... and by startExportJob:
     let refused = false;
     const queue: ExportJobQueue = { add: (spec: ExportJobSpec) => ({ id: 'j', kind: 'export', title: spec.title, status: 'queued', progress: 0 }), cancel: () => {} };

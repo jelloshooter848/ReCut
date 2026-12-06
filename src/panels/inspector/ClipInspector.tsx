@@ -335,6 +335,9 @@ function SpeedSection({ seqId, fps, clips }: { seqId: ID; fps: Rational; clips: 
 
 // ------------------------------------------------------------------ audio
 function AudioSection({ seqId, fps, targets, selectedIds }: { seqId: ID; fps: Rational; targets: Clip[]; selectedIds: ID[] }) {
+  // Level keyframes (Roadmap §11): the level shown is the one at the playhead; edits key it there when animated.
+  // Called unconditionally above the empty-targets return so React hook order never changes (#194).
+  const playhead = useKeyframePlayhead(targets);
   if (targets.length === 0) {
     return <Section id="audio" title="Audio"><div className="insp-empty">No audio in selection.</div></Section>;
   }
@@ -345,8 +348,6 @@ function AudioSection({ seqId, fps, targets, selectedIds }: { seqId: ID; fps: Ra
   const commit = () => finish('Audio');
   const same = (pick: (a: ClipAudio) => number | boolean) => allSame(targets, (c) => pick(c.audio));
   const reset = (fn: (a: ClipAudio) => void) => { set(fn); finish('Reset audio'); };
-  // Level keyframes (Roadmap §11): the level shown is the one at the playhead; edits key it there when animated.
-  const playhead = useKeyframePlayhead(targets);
   const levelOf = (c: Clip) => (playhead === null ? c.audio.volume : evaluateClipProperty('volume', c, shownFrame(c, playhead)));
   const level0 = levelOf(targets[0]);
   const setLevel = (v: number) => { const ph = playheadNow(); editClips(seqId, ids, (c) => writeClipProperty(c, 'volume', ph, v)); };
