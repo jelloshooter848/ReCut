@@ -17,7 +17,7 @@ import type { JobInfo } from '../shared/model';
 import { registerIpc, registerMediaIpc, resolveCacheDir, resolveFfmpeg } from './ipc';
 import { installMenu } from './menu';
 import { registerMediaProtocol } from './media/protocol';
-import { mediaHandlers } from './media/index';
+import { jobQueue, mediaHandlers } from './media/index';
 import * as io from './project/io';
 import { projectPathFromArgv } from './project/argv';
 import os from 'node:os';
@@ -29,6 +29,8 @@ import { getWhisperCliPath, whisperCliVersion } from './whisper/engine';
 import { manualRedirectFetch, type NetClientRequest } from './net/electronFetch';
 import { registerUpdateIpc } from './updateIpc';
 import { createQuitFlow } from './quitFlow';
+import { blockingQuitJobs, blockingQuitMessage, nextShutdown, type ShutdownPhase } from './shutdownFlow';
+import { createWindowLifecycleState, nextWindowLifecycle, type WindowLifecycleEffect } from './windowLifecycle';
 import { removeStaleChromiumCache } from './chromiumCache';
 import type { UpdateChecker } from './updateCheck';
 import { PRODUCT_NAME } from '../shared/productIdentity';
@@ -72,7 +74,8 @@ export { projectPathFromArgv };
 // ------------------------------------------------------------------
 
 let win: BrowserWindow | null = null;
-let pendingProjectPath: string | null = projectPathFromArgv(process.argv.slice(1));
+let winLifecycle = createWindowLifecycleState(projectPathFromArgv(process.argv.slice(1)));
+let shutdownPhase: ShutdownPhase = 'running';
 let menu: { refresh(): void } | null = null;
 let updates: UpdateChecker | null = null;
 
@@ -85,17 +88,63 @@ function broadcast(channel: string, ...args: unknown[]): void {
 }
 
 function sendMenu(command: string): void {
-  if (win && !win.isDestroyed()) win.webContents.send(IPC.evMenu, command);
+  if (win && !win.isDestroyed() && winLifecycle.phase === 'ready') win.webContents.send(IPC.evMenu, command);
+}
+
+function applyWindowEffects(effects: readonly WindowLifecycleEffect[]): void {
+  for (const eff of effects) {
+    switch (eff.kind) {
+      case 'createWindow':
+        void createWindow();
+        break;
+      case 'focusWindow':
+        if (win && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore();
+          win.focus();
+        }
+        break;
+      case 'sendOpenPath':
+        if (win && !win.isDestroyed()) win.webContents.send(IPC.evOpenProjectPath, eff.path);
+        break;
+      case 'reloadWindow':
+        if (win && !win.isDestroyed()) win.webContents.reload();
+        break;
+      case 'showCrashDialog': {
+        const opts: Electron.MessageBoxOptions = {
+          type: 'error',
+          title: `${PRODUCT_NAME} stopped unexpectedly`,
+          message: `${PRODUCT_NAME} crashed repeatedly and could not reload.`,
+          detail: 'Any autosaved edits will be offered for recovery the next time you open the app.',
+          buttons: ['Reload', 'Quit'],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        };
+        const p = win && !win.isDestroyed() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts);
+        void p.then((r) => {
+          if (r.response === 0 && win && !win.isDestroyed()) {
+            winLifecycle = { ...winLifecycle, phase: 'loading', crashReloads: 0 };
+            win.webContents.reload();
+          } else {
+            quitFlow.request(true);
+          }
+        }).catch(() => {});
+        break;
+      }
+    }
+  }
+}
+
+function ensureWindow(): void {
+  const step = nextWindowLifecycle(winLifecycle, { type: 'ensureWindow' });
+  winLifecycle = step.state;
+  applyWindowEffects(step.effects);
 }
 
 function openProjectPath(p: string): void {
-  if (win && !win.isDestroyed()) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-    win.webContents.send(IPC.evOpenProjectPath, p);
-  } else {
-    pendingProjectPath = p;
-  }
+  const step = nextWindowLifecycle(winLifecycle, { type: 'openProjectPath', path: p });
+  winLifecycle = step.state;
+  applyWindowEffects(step.effects);
 }
 
 // ------------------------------------------------------------------
@@ -124,7 +173,35 @@ const quitFlow = createQuitFlow({
   fallbackMs: QUIT_FALLBACK_MS,
 });
 
-function requestQuit(force: boolean): void { quitFlow.request(force); }
+function requestQuit(force: boolean): void {
+  if (force) { quitFlow.request(true); return; }
+  const blocking = blockingQuitJobs(jobQueue.list());
+  const step = nextShutdown(shutdownPhase, { type: 'quitRequested', hasBlockingJobs: blocking.length > 0 });
+  shutdownPhase = step.phase;
+  if (step.effect === 'askConfirmJobs') {
+    const copy = blockingQuitMessage(blocking);
+    const opts: Electron.MessageBoxOptions = {
+      type: 'warning',
+      title: copy.title,
+      message: copy.message,
+      detail: copy.detail,
+      buttons: ['Keep Running', 'Cancel Jobs and Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const p = win && !win.isDestroyed() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts);
+    void p.then((r) => {
+      const next = nextShutdown(shutdownPhase, { type: r.response === 1 ? 'jobsConfirmed' : 'jobsCanceled' });
+      shutdownPhase = next.phase;
+      if (next.effect === 'proceedToRendererQuit') quitFlow.request(false);
+    }).catch(() => {
+      shutdownPhase = nextShutdown(shutdownPhase, { type: 'jobsCanceled' }).phase;
+    });
+    return;
+  }
+  if (step.effect === 'proceedToRendererQuit') quitFlow.request(false);
+}
 /** The renderer received ev:beforeQuit and is handling it: no more force-quit fallback. */
 function ackQuit(): void { quitFlow.ack(); }
 /** The renderer decided to stay open. */
@@ -163,7 +240,6 @@ function savedBounds(prefs: { layout?: Record<string, number> }): SavedBounds | 
  */
 const BOUNDS_FLUSH_MS = 1000;
 let windowPrefs: io.LayoutPrefsWriter | null = null;
-let boundsFlushWaited = false;
 const boundsWriter = () => (windowPrefs ??= new io.LayoutPrefsWriter(userData()));
 
 function rememberBounds(w: BrowserWindow, now = false): void {
@@ -203,6 +279,7 @@ async function createWindow(): Promise<BrowserWindow> {
     },
   });
   win = w;
+  winLifecycle = nextWindowLifecycle(winLifecycle, { type: 'windowCreated' }).state;
 
   if (prefs.layout?.['window.maximized'] === 1) w.maximize();
   w.once('ready-to-show', () => w.show());
@@ -214,15 +291,28 @@ async function createWindow(): Promise<BrowserWindow> {
   // Closing the window is a quit on every platform except macOS; route it through the quit flow.
   w.on('close', (e) => {
     rememberBounds(w, true);
-    if (quitFlow.confirmed) return;
+    if (quitFlow.confirmed) {
+      winLifecycle = nextWindowLifecycle(winLifecycle, { type: 'closing' }).state;
+      return;
+    }
     e.preventDefault();
     requestQuit(false);
   });
-  w.on('closed', () => { if (win === w) { win = null; quitFlow.rendererGone(); } });
-  // A renderer that dies or hangs while the quit waits for it (bugs/closed/2026-10-08-quit-stuck-after-renderer-dies.md @ 59eafc6).
+  w.on('closed', () => {
+    if (win === w) {
+      win = null;
+      winLifecycle = nextWindowLifecycle(winLifecycle, { type: 'closed' }).state;
+      quitFlow.rendererGone();
+    }
+  });
+  // A renderer that dies during quit finishes quit; outside quit, bounded auto-reload (#179 section 15, #181).
   w.webContents.on('render-process-gone', (_e, details) => {
     console.warn(`renderer process gone (${details.reason}, exit code ${details.exitCode})`);
+    const quitting = quitFlow.confirmed || quitFlow.state !== 'idle';
     quitFlow.rendererGone();
+    const step = nextWindowLifecycle(winLifecycle, { type: 'rendererGone', quitting });
+    winLifecycle = step.state;
+    applyWindowEffects(step.effects);
   });
   w.webContents.on('unresponsive', () => quitFlow.rendererUnresponsive());
   w.webContents.on('responsive', () => quitFlow.rendererResponsive());
@@ -242,11 +332,9 @@ async function createWindow(): Promise<BrowserWindow> {
 
   w.webContents.on('did-finish-load', () => {
     quitFlow.rendererLoaded();
-    if (pendingProjectPath) {
-      const p = pendingProjectPath;
-      pendingProjectPath = null;
-      w.webContents.send(IPC.evOpenProjectPath, p);
-    }
+    const step = nextWindowLifecycle(winLifecycle, { type: 'didFinishLoad' });
+    winLifecycle = step.state;
+    applyWindowEffects(step.effects);
   });
 
   if (devUrl) {
@@ -381,15 +469,25 @@ function startApp(): void {
     });
 
     app.on('will-quit', (e) => {
-      if (windowPrefs?.pending && !boundsFlushWaited) {
-        // The window bounds written on close go through the prefs queue: let that write finish (bounded), then quit.
-        boundsFlushWaited = true;
-        e.preventDefault();
-        void Promise.race([windowPrefs.flush(), new Promise((r) => setTimeout(r, BOUNDS_FLUSH_MS))]).then(() => app.quit());
-        return;
-      }
+      const step = nextShutdown(shutdownPhase, { type: 'willQuit' });
+      shutdownPhase = step.phase;
+      if (step.effect === 'allowExit') return;
+      e.preventDefault();
+      if (step.effect !== 'cancelAndDrain') return;
+      // Always cancel running jobs and wait (bounded to 3 s) for FFmpeg children + bounds prefs to flush (#179 section 4).
       updates?.dispose();
-      void mediaHandlers.shutdown?.();
+      const DRAIN_MS = 3000;
+      const jobsDrain = Promise.resolve(mediaHandlers.shutdown?.()).catch(() => undefined);
+      const prefsDrain = windowPrefs?.pending
+        ? Promise.race([windowPrefs.flush(), new Promise((r) => setTimeout(r, BOUNDS_FLUSH_MS))]).catch(() => undefined)
+        : Promise.resolve();
+      void Promise.race([
+        Promise.all([jobsDrain, prefsDrain]),
+        new Promise((r) => setTimeout(r, DRAIN_MS)),
+      ]).finally(() => {
+        shutdownPhase = nextShutdown(shutdownPhase, { type: 'drained' }).phase;
+        app.quit();
+      });
     });
 
     app.on('window-all-closed', () => {
@@ -397,7 +495,7 @@ function startApp(): void {
     });
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0 && app.isReady()) void createWindow();
+      if (app.isReady()) ensureWindow();
     });
 
     app.on('web-contents-created', (_e, contents) => {
@@ -453,7 +551,10 @@ function startApp(): void {
         },
       };
 
-      const w = await createWindow();
+      if (winLifecycle.phase === 'none') {
+        winLifecycle = nextWindowLifecycle(winLifecycle, { type: 'ensureWindow' }).state;
+      }
+      const w = win && !win.isDestroyed() ? win : await createWindow();
       void showMigrationNotice(userDataStartup, w).catch((e) => console.warn('user-data notice failed:', e));
 
       if (smoke) void runSmoke();

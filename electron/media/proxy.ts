@@ -31,6 +31,8 @@ export interface ProxyResult {
    * or the fallback's subset when the all-streams run failed (runProxy). Empty for stills and silent sources.
    */
   audioStreams: number[];
+  /** Source file path this proxy was built from (echoed so stale post-relink jobs are ignored, #179 section 6). */
+  sourcePath?: string;
 }
 
 function evenDown(n: number): number {
@@ -388,15 +390,18 @@ export async function startProxyJob(
 ): Promise<{ job: JobInfo; outputPath: string }> {
   const key = await cacheKeyForPath(req.path);
   const outputPath = (await stillProxyTarget(req, key)) ?? proxyOutputPath(key, evenDown(req.height > 0 ? req.height : 540));
-  // De-dupe: a proxy for this output is already queued/running -> hand back that job.
+  // De-dupe: a proxy for this output is already queued/running -> attach this mediaId and hand back that job (#179 section 6).
   const existing = inFlightJob(queue, inFlightProxies, outputPath);
-  if (existing) return { job: existing, outputPath };
+  if (existing) {
+    const attached = queue.attachMedia(existing.id, req.mediaId) ?? existing;
+    return { job: attached, outputPath };
+  }
   const title = outputPath.endsWith('_still.png') ? `Preview image · ${path.basename(req.path)}` : `Proxy ${req.height}p · ${path.basename(req.path)}`;
   const job = queue.add<ProxyResult>({
     kind: 'proxy',
     title,
     mediaId: req.mediaId,
-    run: (ctx) => runProxy(req, ctx),
+    run: async (ctx) => ({ ...(await runProxy(req, ctx)), sourcePath: req.path }),
   });
   trackInFlight(queue, inFlightProxies, outputPath, job.id);
   if (onDone) {

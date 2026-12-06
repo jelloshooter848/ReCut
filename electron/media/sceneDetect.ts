@@ -166,7 +166,7 @@ export async function runSceneDetect(req: SceneDetectRequest, ctx: JobRunContext
     await removeQuietly(part);
   }
   ctx.setProgress(1, `${result.boundaries.length} cuts`);
-  return { boundaries: enforceMinSceneGap(result.boundaries, minGap), duration };
+  return { boundaries: enforceMinSceneGap(result.boundaries, minGap), duration, sourcePath: req.path };
 }
 
 const inFlightSceneDetects: InFlight = new WeakMap();

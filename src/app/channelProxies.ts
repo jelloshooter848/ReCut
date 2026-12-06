@@ -47,11 +47,13 @@ export function wantedChannelProxies(project: Pick<Project, 'sequences' | 'media
   return out;
 }
 
-/** Requested job id -> what it builds. Jobs from an earlier renderer session are matched by their result instead. */
-const jobTargets = new Map<ID, { mediaId: ID; key: string }>();
+/** Requested job id -> all targets waiting on it (de-duplicated jobs can serve multiple media, #179 section 6). */
+const jobTargets = new Map<ID, Array<{ mediaId: ID; key: string }>>();
 /** The job building `key` of a media item, when this session requested it (for progress). */
 export function channelProxyJobId(mediaId: ID, key: string): ID | undefined {
-  for (const [id, t] of jobTargets) if (t.mediaId === mediaId && t.key === key) return id;
+  for (const [id, list] of jobTargets) {
+    if (list.some((t) => t.mediaId === mediaId && t.key === key)) return id;
+  }
   return undefined;
 }
 /** Ready proxy files checked to exist this session. */
@@ -72,7 +74,9 @@ export async function requestChannelProxy(w: WantedChannelProxy): Promise<void> 
   useStore.getState().setChannelProxies(w.mediaId, { [w.key]: { status: 'queued', progress: 0 } });
   try {
     const job = await api.startChannelProxy({ mediaId: w.mediaId, path: m.path, stream: w.stream, selection: w.selection });
-    jobTargets.set(job.id, { mediaId: w.mediaId, key: w.key });
+    const list = jobTargets.get(job.id) ?? [];
+    if (!list.some((t) => t.mediaId === w.mediaId && t.key === w.key)) list.push({ mediaId: w.mediaId, key: w.key });
+    jobTargets.set(job.id, list);
     // The job may have moved on before this answer arrived: route its latest state.
     routeChannelProxyJob(useJobsStore.getState().jobs.find((j) => j.id === job.id) ?? job);
   } catch (e) {
@@ -92,36 +96,44 @@ export function rebuildChannelProxy(w: WantedChannelProxy): void {
 export function routeChannelProxyJob(job: JobInfo): void {
   if (job.kind !== 'channelProxy') return;
   const result = (job.result ?? null) as { path?: string; key?: string } | null;
-  const target = jobTargets.get(job.id) ?? (job.mediaId && typeof result?.key === 'string' ? { mediaId: job.mediaId, key: result.key } : undefined);
-  if (!target) return;
+  let targets = jobTargets.get(job.id);
+  if (!targets?.length && typeof result?.key === 'string') {
+    const ids = job.mediaIds?.length ? job.mediaIds : job.mediaId ? [job.mediaId] : [];
+    targets = ids.map((mediaId) => ({ mediaId, key: result.key! }));
+  }
+  if (!targets?.length) return;
   const st = useStore.getState();
-  const m = st.project.media[target.mediaId];
-  if (!m) return;
-  const cur = m.channelProxies?.[target.key];
-  const set = (info: ProxyInfo | null) => st.setChannelProxies(m.id, { [target.key]: info });
-  switch (job.status) {
-    case 'queued':
-      if (!cur) set({ status: 'queued', progress: 0 });
-      break;
-    case 'running':
-      if (cur?.status !== 'running' && cur?.status !== 'ready') set({ status: 'running', progress: job.progress || 0 });
-      break;
-    case 'done':
-      jobTargets.delete(job.id);
-      if (!result?.path) { set({ status: 'failed', error: 'The preview audio job finished without a file' }); break; }
-      if (cur?.status === 'ready' && cur.path === result.path) break;
-      invalidateMediaPath(result.path);
-      verified.add(result.path);
-      set({ status: 'ready', path: result.path, progress: 1 });
-      break;
-    case 'failed':
-      jobTargets.delete(job.id);
-      if (cur?.status !== 'failed') set({ status: 'failed', error: job.error ?? 'Preview audio failed' });
-      break;
-    case 'canceled':
-      jobTargets.delete(job.id);
-      if (isActive(cur)) set({ status: 'failed', error: 'Canceled' });
-      break;
+  if (job.status === 'done' || job.status === 'failed' || job.status === 'canceled') {
+    jobTargets.delete(job.id);
+  }
+  for (const target of targets) {
+    const m = st.project.media[target.mediaId];
+    if (!m) continue;
+    const cur = m.channelProxies?.[target.key];
+    const set = (info: ProxyInfo | null) => st.setChannelProxies(m.id, { [target.key]: info });
+    switch (job.status) {
+      case 'queued':
+        if (!cur) set({ status: 'queued', progress: 0 });
+        break;
+      case 'running':
+        if (cur?.status !== 'running' && cur?.status !== 'ready') set({ status: 'running', progress: job.progress || 0 });
+        break;
+      case 'canceling':
+        break;
+      case 'done':
+        if (!result?.path) { set({ status: 'failed', error: 'The preview audio job finished without a file' }); break; }
+        if (cur?.status === 'ready' && cur.path === result.path) break;
+        invalidateMediaPath(result.path);
+        verified.add(result.path);
+        set({ status: 'ready', path: result.path, progress: 1 });
+        break;
+      case 'failed':
+        if (cur?.status !== 'failed') set({ status: 'failed', error: job.error ?? 'Preview audio failed' });
+        break;
+      case 'canceled':
+        if (isActive(cur)) set({ status: 'failed', error: 'Canceled' });
+        break;
+    }
   }
 }
 

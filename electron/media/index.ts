@@ -29,7 +29,7 @@ import {
 import { startTranscribeJob } from '../whisper/transcribeJob';
 import { JobQueue } from '../jobs/jobQueue';
 import { ensureDirSafe } from '../safeMkdir';
-import { buildExportCommand, cancelExportJob, startExportJob } from '../export/exporter';
+import { buildExportCommand, cancelExportJob, startExportJob, sweepStaleExportTemps } from '../export/exporter';
 import { collectPreflight, startCollectJob } from '../project/collect';
 import type { CollectRequest, CollectStartResult, CollectSummary } from '@shared/collect';
 import { cacheKeysForPath, setCacheDir } from './cache';
@@ -107,17 +107,19 @@ export const mediaHandlers: MediaHandlers = {
     // Tests only: a generated model served by a loopback model server, never in a packaged app.
     const testModel = modelBaseUrl && ctx.packaged === false ? parseTestModelSpec(envVar('WHISPER_TEST_MODEL')) : null;
     setTestWhisperModels(testModel ? [testModel] : []);
-    // Temp folders of transcriptions that never finished (a crash, a forced quit): nothing runs yet, so remove them.
+    // Temp folders of transcriptions and exports that never finished (a crash, a forced quit): nothing runs yet, so remove them (#179 section 4).
     void fsp.rm(whisperContext().tempRoot, { recursive: true, force: true }).catch(() => undefined);
+    void sweepStaleExportTemps().catch(() => undefined);
     if (ctx.cacheDir) setCacheDir(ctx.cacheDir);
     // Prefer our own resolver (env → bundled → PATH); fall back to whatever the IPC layer found.
     if (!getFfmpegPath() && ctx.ffmpegPath) setFfmpegPaths({ ffmpeg: ctx.ffmpegPath });
     if (!getFfprobePath() && ctx.ffprobePath) setFfmpegPaths({ ffprobe: ctx.ffprobePath });
   },
 
-  shutdown(): void {
+  async shutdown(): Promise<void> {
     jobQueue.cancelAll();
     jobQueue.flush();
+    await jobQueue.whenIdle();
   },
 
   probe(path: string): Promise<MediaProbe> {

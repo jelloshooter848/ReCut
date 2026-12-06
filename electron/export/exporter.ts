@@ -24,6 +24,7 @@ import { adaptFfmpegArgs, ffmpegFileArg, ffmpegMajorVersionSync, getFfmpegPath }
 import { ffmpegMissingMessage } from '../../shared/ipc';
 import { CHUNK_MAX_AUDIO_SEGMENTS, CHUNK_MAX_SEGMENTS, planExportChunks, sampleIndexAt, shouldChunk, type ExportChunk } from './chunks';
 import { exportSourceWarnings, FfmpegProblemCollector, ffmpegInputPaths, planSourceEndChecks, type FfmpegRunProblems } from './ffmpegWarnings';
+import { activeStallLimitMs, createFfmpegWatch, nextFfmpegWatch } from './ffmpegWatch';
 import { checkSourceEnds } from './sourceCheck';
 import { envVar } from '../env';
 
@@ -295,6 +296,24 @@ export function finalizeExportOutput(partPath: string, outputPath: string, ops: 
   try { ops.unlinkSync(backup); } catch { /* stale backup next to the output; harmless */ }
 }
 
+/** Remove leftover `recut-export-*` temp folders left behind by a crash or forced quit (#179 section 4). */
+export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
+  let removed = 0;
+  let names: string[];
+  try { names = await fs.promises.readdir(tmpRoot); } catch { return 0; }
+  await Promise.all(
+    names
+      .filter((n) => n.startsWith('recut-export-'))
+      .map(async (n) => {
+        try {
+          await fs.promises.rm(path.join(tmpRoot, n), { recursive: true, force: true });
+          removed++;
+        } catch { /* in use or inaccessible */ }
+      }),
+  );
+  return removed;
+}
+
 /**
  * Runs an export to completion without a queue. Rejects on ffmpeg failure (message carries the last
  * stderr lines) or cancel (message "Export canceled").
@@ -353,6 +372,13 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         throw new Error(`The render file "${part.path}" was replaced by another file during the export. It was left untouched; export again.`);
       }
     }
+    // Pre-check sidecar target before moving any video output (#179 section 5) so a conflict never leaves
+    // the video replaced while the export throws.
+    const srtContent = outputs.sidecarPath && req.subtitles?.length ? buildSubtitleSrt(req) : '';
+    if (outputs.sidecarPath && srtContent && !req.overwrite && exportStatPath(outputs.sidecarPath)) {
+      throw new ExportOutputExistsError(outputs.sidecarPath);
+    }
+
     const written: string[] = [];
     while (parts.length) {
       const part = parts[0];
@@ -370,18 +396,17 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
       written.push(part.outputPath);
     }
 
-    // Sidecar: its path was checked against the project's sources by buildExportGraphs. Written to a new temp
-    // (random name, created exclusively) in the same folder and renamed, so a failed write never leaves a
-    // truncated .srt and no existing file is ever written through. A per-track export writes one, `<base>.srt`.
+    // Sidecar: once the video outputs have been finalized, a sidecar write/rename failure is recorded as a
+    // warning rather than throwing "Export failed" over an already-written video (#179 section 5).
     let sidecarPath: string | undefined;
-    if (outputs.sidecarPath && req.subtitles?.length) {
-      const srt = buildSubtitleSrt(req);
-      if (srt) {
-        const target = outputs.sidecarPath;
+    const extraWarnings: string[] = [];
+    if (outputs.sidecarPath && srtContent) {
+      const target = outputs.sidecarPath;
+      try {
         if (!req.overwrite && exportStatPath(target)) throw new ExportOutputExistsError(target);
         const temp = exportSidecarTempPath(target.replace(/\.srt$/i, ''), randomToken()); // <base>.recut-part-<token>.srt
         try {
-          fs.writeFileSync(temp, srt, { encoding: 'utf8', flag: 'wx' });
+          fs.writeFileSync(temp, srtContent, { encoding: 'utf8', flag: 'wx' });
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== 'EEXIST') sidecarTemp = temp; // ours (possibly partial): clean up
           throw e;
@@ -390,10 +415,12 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         fs.renameSync(sidecarTemp, target);
         sidecarTemp = null;
         sidecarPath = target;
+      } catch (e) {
+        extraWarnings.push(`Video exported, but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     onProgress?.(1, 'Done');
-    const warnings = [...sourceWarnings, ...graphs.flatMap((g) => g.warnings)].filter((w, i, all) => all.indexOf(w) === i);
+    const warnings = [...sourceWarnings, ...extraWarnings, ...graphs.flatMap((g) => g.warnings)].filter((w, i, all) => all.indexOf(w) === i);
     return { outputPath: written[0], outputPaths: written, durationSec: graphs[0].durationSec, warnings, sourceWarnings, sidecarPath, chunks, audioChunks };
   } finally {
     for (const part of parts) { try { fs.unlinkSync(part.path); } catch { /* nothing to clean */ } }
@@ -615,14 +642,22 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
     let stdoutBuf = '';
     let canceled = false;
     let settled = false;
-    // Stall watchdog: some FFmpeg builds can spin forever (e.g. an AAC encoder bug in development builds). If neither
-    // the output position nor the output size moves for STALL_MS, stop FFmpeg and fail with a clear message.
+    // Stall watchdog (#179 section 5): tracks starting -> encoding -> finalizing -> exited so MP4 +faststart
+    // moov rewrites on large files get a file-size-scaled timeout instead of being killed at 120 s.
     let stalled = false;
-    const progressState = new Map<string, string>();
-    let lastProgressAt = Date.now();
+    let watch = createFfmpegWatch(Date.now(), durationSec);
     const stallMs = exportStallMs();
+    // Output file path is the last arg of the ffmpeg command (possibly `file:` prefixed).
+    const rawOutArg = args[args.length - 1] ?? '';
+    const partPathForSize = rawOutArg.startsWith('file:') ? rawOutArg.slice(5) : rawOutArg;
+    const partBytes = () => {
+      try { return partPathForSize ? fs.statSync(partPathForSize).size : 0; } catch { return 0; }
+    };
     const watchdog = setInterval(() => {
-      if (settled || Date.now() - lastProgressAt < stallMs) return;
+      if (settled) return;
+      const step = nextFfmpegWatch(watch, { type: 'tick', now: Date.now(), baseStallMs: stallMs, partBytes: partBytes() });
+      watch = step.state;
+      if (!step.stalled) return;
       stalled = true;
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
     }, Math.min(5000, Math.max(250, stallMs / 4)));
@@ -652,33 +687,40 @@ function runFfmpeg(args: string[], durationSec: number, onProgress?: ExportProgr
       const lines = stdoutBuf.split('\n');
       stdoutBuf = lines.pop() ?? '';
       for (const line of lines) {
-        const pk = /^(out_time_us|total_size)=(\S+)/.exec(line.trim());
-        if (pk) {
-          // Any movement of the output position or the output size counts as progress.
-          const prev = progressState.get(pk[1]);
-          if (prev !== pk[2]) { progressState.set(pk[1], pk[2]); lastProgressAt = Date.now(); }
-        }
-        const m = /^out_time_(us|ms)=(-?\d+)/.exec(line.trim());
-        if (m && durationSec > 0) {
+        const trimmed = line.trim();
+        const m = /^out_time_(us|ms)=(-?\d+)/.exec(trimmed);
+        if (m) {
           // ffmpeg <= 6.1 reports both keys in microseconds.
           const secs = Number(m[2]) / 1e6;
-          const p = Math.max(0, Math.min(0.999, secs / durationSec));
-          onProgress?.(p, `Encoding ${formatClock(secs)} / ${formatClock(durationSec)}`);
-        } else if (line.startsWith('progress=end')) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), outTimeSec: secs }).state;
+          if (durationSec > 0) {
+            const p = Math.max(0, Math.min(0.999, secs / durationSec));
+            onProgress?.(p, `Encoding ${formatClock(secs)} / ${formatClock(durationSec)}`);
+          }
+          continue;
+        }
+        const sz = /^total_size=(\d+)/.exec(trimmed);
+        if (sz) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), totalSize: Number(sz[1]) }).state;
+          continue;
+        }
+        if (trimmed.startsWith('progress=end')) {
+          watch = nextFfmpegWatch(watch, { type: 'progress', now: Date.now(), ended: true }).state;
           onProgress?.(0.999, 'Finalizing');
         }
       }
     });
     child.on('error', (err) => {
-      if (settled) return; settled = true; cleanup();
+      if (settled) return; settled = true; watch = nextFfmpegWatch(watch, { type: 'exit' }).state; cleanup();
       reject(new Error(`Cannot start ffmpeg (${bin}): ${err.message}`));
     });
     child.on('close', (code, sig) => {
-      if (settled) return; settled = true; cleanup();
+      if (settled) return; settled = true; watch = nextFfmpegWatch(watch, { type: 'exit' }).state; cleanup();
       if (stderrBuf.trim()) { stderrLines.push(stderrBuf); problems.push(stderrBuf); }
       if (canceled) { reject(new Error('Export canceled')); return; }
       if (stalled) {
-        reject(new Error(`FFmpeg stopped making progress for ${Math.round(stallMs / 1000)} s and was stopped. `
+        const limitSec = Math.round(activeStallLimitMs(watch, stallMs, partBytes()) / 1000);
+        reject(new Error(`FFmpeg stopped making progress for ${limitSec} s and was stopped. `
           + 'This is usually an FFmpeg bug: try another FFmpeg release (development builds are not recommended) or a different audio bitrate.'));
         return;
       }

@@ -21,7 +21,9 @@ export interface JobRunContext {
   setProgress(progress: number, message?: string): void;
   /** Register a callback invoked when the job is canceled while running. */
   onCancel(fn: () => void): void;
-  /** True once cancel() has been requested. */
+  /** Mark the job past its point of no return (e.g. output committed on disk): later cancels are ignored (#179 section 16). */
+  commit?(): void;
+  /** True once cancel() has been requested (false after commit()). */
   readonly canceled: boolean;
 }
 
@@ -29,6 +31,7 @@ export interface JobSpec<T = unknown> {
   kind: JobKind;
   title: string;
   mediaId?: ID;
+  meta?: Record<string, string>;
   run: (ctx: JobRunContext) => Promise<T>;
 }
 
@@ -39,6 +42,7 @@ interface InternalJob {
   cancelFns: (() => void)[];
   lane: Lane;
   waiters: { resolve: (j: JobInfo) => void }[];
+  committed: boolean;
   promise?: Promise<void>;
 }
 
@@ -82,6 +86,7 @@ export class JobQueue {
   private emitTimer: NodeJS.Timeout | null = null;
   private lastEmit = 0;
   private dirty = false;
+  private idleWaiters: (() => void)[] = [];
 
   constructor(opts: JobQueueOptions = {}) {
     this.limits = {
@@ -101,6 +106,8 @@ export class JobQueue {
       status: 'queued',
       progress: 0,
       mediaId: spec.mediaId,
+      ...(spec.mediaId ? { mediaIds: [spec.mediaId] } : {}),
+      ...(spec.meta ? { meta: { ...spec.meta } } : {}),
     };
     const job: InternalJob = {
       info,
@@ -109,6 +116,7 @@ export class JobQueue {
       cancelFns: [],
       lane: laneFor(spec.kind),
       waiters: [],
+      committed: false,
     };
     this.jobs.set(id, job);
     this.order.push(id);
@@ -134,15 +142,51 @@ export class JobQueue {
     return new Promise((resolve) => j.waiters.push({ resolve }));
   }
 
-  /** Cancel a queued or running job. No-op for finished/unknown jobs. */
+  /** Attach another mediaId to an in-flight de-duplicated job so every copy receives its updates (#179 section 6). */
+  attachMedia(jobId: ID, mediaId: ID): JobInfo | undefined {
+    const j = this.jobs.get(jobId);
+    if (!j) return undefined;
+    const list = j.info.mediaIds ?? (j.info.mediaId ? [j.info.mediaId] : []);
+    if (!list.includes(mediaId)) {
+      j.info.mediaIds = [...list, mediaId];
+      this.scheduleEmit();
+    }
+    return { ...j.info };
+  }
+
+  /** Resolves once no jobs are running or queued (used during graceful shutdown, #179 section 4). */
+  whenIdle(): Promise<void> {
+    if (this.activeCount === 0 && !this.hasQueued()) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private hasQueued(): boolean {
+    for (const id of this.order) {
+      const st = this.jobs.get(id)?.info.status;
+      if (st === 'queued') return true;
+    }
+    return false;
+  }
+
+  private notifyIdleIfDone(): void {
+    if (this.activeCount === 0 && !this.hasQueued() && this.idleWaiters.length) {
+      const ws = this.idleWaiters.splice(0);
+      for (const w of ws) w();
+    }
+  }
+
+  /** Cancel a queued or running job. No-op for finished/unknown/committed jobs. */
   cancel(id: ID): void {
     const j = this.jobs.get(id);
-    if (!j || isTerminal(j.info.status)) return;
+    if (!j || isTerminal(j.info.status) || j.committed) return;
     if (j.info.status === 'queued') {
       this.finish(j, 'canceled');
+      this.notifyIdleIfDone();
       return;
     }
-    // running: signal the run; status flips to 'canceled' once run() settles
+    if (j.info.status === 'canceling') return;
+    // running -> canceling: status is explicitly 'canceling' so inFlightJob will not hand a dying job to a restart (#179 section 11).
+    j.info.status = 'canceling';
     j.controller.abort();
     const fns = j.cancelFns.splice(0);
     for (const fn of fns) {
@@ -199,7 +243,11 @@ export class JobQueue {
     const ctx: JobRunContext = {
       jobId: j.info.id,
       signal: j.controller.signal,
-      get canceled() { return j.controller.signal.aborted; },
+      get canceled() { return !j.committed && j.controller.signal.aborted; },
+      commit: () => {
+        j.committed = true;
+        if (j.info.status === 'canceling') j.info.status = 'running';
+      },
       setProgress: (p, message) => {
         if (j.info.status !== 'running') return;
         j.info.progress = clamp01(p);
@@ -207,6 +255,7 @@ export class JobQueue {
         this.scheduleEmit();
       },
       onCancel: (fn) => {
+        if (j.committed) return;
         if (j.controller.signal.aborted) { try { fn(); } catch { /* ignore */ } return; }
         j.cancelFns.push(fn);
       },
@@ -216,21 +265,22 @@ export class JobQueue {
       .then(() => j.spec.run(ctx))
       .then(
         (result) => {
-          if (j.controller.signal.aborted) this.finish(j, 'canceled');
+          if (!j.committed && j.controller.signal.aborted) this.finish(j, 'canceled');
           else { j.info.result = result; j.info.progress = 1; this.finish(j, 'done'); }
         },
         (err: unknown) => {
-          if (j.controller.signal.aborted) this.finish(j, 'canceled');
+          if (!j.committed && j.controller.signal.aborted) this.finish(j, 'canceled');
           else this.finish(j, 'failed', errorMessage(err));
         },
       )
       .finally(() => {
         this.running[j.lane]--;
         this.pump();
+        this.notifyIdleIfDone();
       });
   }
 
-  private finish(j: InternalJob, status: Exclude<JobStatus, 'queued' | 'running'>, error?: string): void {
+  private finish(j: InternalJob, status: Exclude<JobStatus, 'queued' | 'running' | 'canceling'>, error?: string): void {
     if (isTerminal(j.info.status)) return;
     j.info.status = status;
     j.info.finishedAt = Date.now();

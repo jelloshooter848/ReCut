@@ -209,7 +209,7 @@ export interface ProxyRequest {
  */
 export interface ChannelProxyRequest { mediaId: ID; path: string; stream: number; selection: AudioChannelSelection }
 export interface SceneDetectRequest { mediaId: ID; path: string; threshold: number; duration: number; minSceneSeconds?: number }
-export interface SceneDetectResult { boundaries: number[]; duration: number }
+export interface SceneDetectResult { boundaries: number[]; duration: number; sourcePath?: string }
 
 /** Suggest Scenes analysis (#151): the shots of one video, the file to read pictures from and the one to hear. */
 export interface SuggestScenesRequest {
@@ -217,6 +217,8 @@ export interface SuggestScenesRequest {
   /** Shown in the Jobs tab. */
   name?: string;
   shots: { start: number; end: number }[];
+  /** Key identifying the exact shots sent for analysis; echoed in the result to drop stale analyses (#179 section 11). */
+  shotKey?: string;
   /** The proxy when one is ready (decodes faster), else the original. */
   videoPath: string;
   audioPath?: string;
@@ -224,7 +226,7 @@ export interface SuggestScenesRequest {
   duration: number;
 }
 /** One colour histogram per shot (null where none could be read), one sound score per cut (null without audio). */
-export interface SuggestScenesResult { hists: (number[] | null)[]; audioLinks: (number | null)[] }
+export interface SuggestScenesResult { hists: (number[] | null)[]; audioLinks: (number | null)[]; shotKey?: string }
 
 export interface ExportRequest {
   sequence: Sequence;

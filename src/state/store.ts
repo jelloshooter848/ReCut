@@ -19,6 +19,8 @@ import { withoutCopiedTranscripts } from '../../shared/transcripts';
 import { mergeCueText, rescaleWords, retextWords, splitCueText } from '../../shared/cueEdit';
 import { isValidSubtitlePosition } from '../../shared/subtitlePosition';
 import { uid } from '../../shared/ids';
+import { idleSceneDetectStatus } from '../../shared/sceneDetectState';
+import { nextProxy } from '../../shared/proxyState';
 import { DEFAULT_EDIT_OWNER, IDLE_EDIT_SESSION, nextEditSession, type EditSession } from './editSession';
 import { fpsEquals, isValidFps, secondsToFrames } from '../../shared/time';
 import { createProject, createSequence, LiveView, SCENE_SEQUENCE_COLOR } from '../../shared/project';
@@ -897,6 +899,7 @@ export const useStore = create<RecutStore>()((set, get) => {
         }
         m.detectedScenes = scenes;
         m.sceneDetectStatus = 'done';
+        m.shotsRun = uid('srun');
         delete m.shotsEdited;
       });
     },
@@ -955,11 +958,18 @@ export const useStore = create<RecutStore>()((set, get) => {
       quiet((d) => {
         const m = d.media[id];
         if (!m) return;
+        const pathChanged = m.path !== newPath;
         m.path = newPath;
         m.offline = false;
         m.probeError = undefined;
         if (stat?.size !== undefined) m.fileSize = stat.size;
         if (stat?.mtimeMs !== undefined) m.fileMtime = stat.mtimeMs;
+        // Relinking to another file invalidates proxies built from the old file (#179 section 6).
+        if (pathChanged) {
+          m.proxy = nextProxy(m.proxy, { type: 'relinked' });
+          delete m.channelProxies;
+          if (m.sceneDetectStatus === 'running') m.sceneDetectStatus = idleSceneDetectStatus(m.detectedScenes.length > 0);
+        }
       }, { dirty: true });
     },
     setOffline(id, offline) { quiet((d) => { const m = d.media[id]; if (m) m.offline = offline; }); },

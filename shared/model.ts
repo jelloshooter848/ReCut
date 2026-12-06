@@ -110,6 +110,12 @@ export interface ProxyInfo {
    * stream could not be decoded or encoded. Proxies from before 0.4 have none.
    */
   audioStreams?: number[];
+  /** Active job id building this proxy, when queued or running (#179 section 6). */
+  jobId?: ID;
+  /** Source file path this proxy was built from (invalidated on relink). */
+  sourcePath?: string;
+  /** Previous ready proxy preserved while regenerating, restored on cancel/failure. */
+  prior?: Omit<ProxyInfo, 'prior'>;
 }
 
 export interface DetectedScene {
@@ -150,6 +156,8 @@ export interface MediaItem {
   sceneDetectStatus?: 'none' | 'running' | 'done' | 'failed';
   /** The detected shots were renamed, merged, split, tagged or deleted: detecting again asks before replacing them (#142). */
   shotsEdited?: boolean;
+  /** Id of the detection run that populated `detectedScenes`, so undo preserves a detection across earlier edits (#179 section 10). */
+  shotsRun?: ID;
   /**
    * The subtitle track used as this media's transcript (#162): T lanes, the on-screen transcript, search and naming
    * read it. Absent (or a track that is gone): the Whisper transcript, chosen automatically.
@@ -526,7 +534,7 @@ export interface AppPreferences {
  * 'collect': Collect Project (copy the project and its media to one folder).
  */
 export type JobKind = 'probe' | 'proxy' | 'waveform' | 'sceneDetect' | 'suggestScenes' | 'export' | 'thumbnails' | 'transcribe' | 'ocr' | 'download' | 'channelProxy' | 'collect';
-export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'canceled';
+export type JobStatus = 'queued' | 'running' | 'canceling' | 'done' | 'failed' | 'canceled';
 
 export interface JobInfo {
   id: ID;
@@ -539,6 +547,10 @@ export interface JobInfo {
   startedAt?: number;
   finishedAt?: number;
   mediaId?: ID;
+  /** All media ids waiting on this job (de-duplicated proxy jobs share one job across copies, #179 section 6). */
+  mediaIds?: ID[];
+  /** Extra immutable metadata attached at enqueue time (e.g. `{ model }` for whisper transcribe jobs). */
+  meta?: Record<string, string>;
   result?: unknown;
 }
 

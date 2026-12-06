@@ -11,6 +11,7 @@ import {
 } from '../../shared/projectWire';
 import { parseSubtitles } from '../../shared/subtitles';
 import { uid } from '../../shared/ids';
+import { nextProxy } from '../../shared/proxyState';
 import { PROBE_REVISION } from '../../shared/media';
 import { stripProjectExtension } from '../../shared/productIdentity';
 import { useStore } from './store';
@@ -327,8 +328,21 @@ export async function startProxy(mediaId: ID): Promise<JobInfo | null> {
   if (noFfmpeg) throw new Error(noFfmpeg);
   // A proxy carries every audio stream (electron/media/proxy.ts), so it is not tied to one. `audioStream` is the one a
   // fallback proxy keeps when FFmpeg cannot proxy every stream: the preferred stream (Source Monitor, new clips).
-  st.setProxy(mediaId, { status: 'queued', progress: 0 });
-  return api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
+  st.setProxy(mediaId, nextProxy(m.proxy, { type: 'requested', sourcePath: m.path }));
+  try {
+    const job = await api.startProxy({ mediaId, path: m.path, height: st.project.settings.proxyHeight, ...(m.preferredAudioStream !== undefined ? { audioStream: m.preferredAudioStream } : {}) });
+    const latest = useStore.getState().project.media[mediaId];
+    if (latest && (latest.proxy.status === 'queued' || latest.proxy.status === 'running')) {
+      useStore.getState().setProxy(mediaId, { ...latest.proxy, jobId: job.id, sourcePath: m.path });
+    }
+    return job;
+  } catch (e) {
+    const latest = useStore.getState().project.media[mediaId];
+    if (latest) {
+      useStore.getState().setProxy(mediaId, nextProxy(latest.proxy, { type: 'startFailed', error: e instanceof Error ? e.message : String(e) }));
+    }
+    throw e;
+  }
 }
 
 /** Queue a proxy when proxies are on and the preview cannot decode the original (errors mark the proxy failed). */

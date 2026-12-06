@@ -21,7 +21,7 @@ export const useJobsStore = create<JobsState>()((set) => ({
   remove: (id) => set((s) => ({ jobs: s.jobs.filter((j) => j.id !== id) })),
 }));
 
-export const isJobActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running';
+export const isJobActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running' || j.status === 'canceling';
 export const selectActiveJobs = (s: JobsState) => s.jobs.filter(isJobActive);
 export function useActiveJobs(): JobInfo[] {
   const jobs = useJobsStore((s) => s.jobs);
@@ -29,9 +29,9 @@ export function useActiveJobs(): JobInfo[] {
 }
 export function useJob(id: ID | undefined): JobInfo | undefined { return useJobsStore((s) => (id ? s.jobs.find((j) => j.id === id) : undefined)); }
 
-/** The queued/running job of a kind for a media item, if any. */
+/** The queued/running job of a kind for a media item, if any (also matches de-duplicated mediaIds). */
 export function activeJobFor(jobs: JobInfo[], mediaId: ID, kind: JobKind): JobInfo | undefined {
-  return jobs.find((j) => j.mediaId === mediaId && j.kind === kind && isJobActive(j));
+  return jobs.find((j) => (j.mediaId === mediaId || !!j.mediaIds?.includes(mediaId)) && j.kind === kind && isJobActive(j));
 }
 
 /** Live job (queued/running) for a media item, read from the jobs mirror (no store commits for progress). */

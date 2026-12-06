@@ -11,6 +11,7 @@ import { pathToMediaUrl } from '../../shared/ipc';
 import { PlaybackClock } from './clock';
 import { audioTrackOrdinal, resolvePlaybackPath, mediaFps, mediaDurationSeconds, toElementTime, fromElementTime, type PlaybackPathResolution } from './mediaSource';
 import { enabledAudioTrack, selectAudioTrack } from './audioTracks';
+import { nextSourceLoad, STEPPED_SEEK_STALL_MS, type SourceLoad } from './sourceTransport';
 
 const loadErrorListeners = new Set<(path: string) => void>();
 /** Subscribe to load/decode errors of any SourcePlayer element (path = the file that failed). */
@@ -41,12 +42,14 @@ export class SourcePlayer {
   private media: MediaItem | null = null;
   private resolution: PlaybackPathResolution = { path: null, usingProxy: false };
   private probedDuration = 0;
+  private loadState: SourceLoad = { kind: 'empty' };
   private state: SourcePlayerState = 'empty';
   private rate = 1;
   private playing = false;
   private rafId: number | null = null;
   private vfcId: number | null = null;
   private seekPending = false;
+  private seekPendingSince = 0;
   private lastSteppedFrame = -1;
   private destroyed = false;
   private timeCbs = new Set<TimeCb>();
@@ -77,11 +80,13 @@ export class SourcePlayer {
     };
     on('seeked', () => {
       this.seekPending = false;
+      this.seekPendingSince = 0;
       this.emitTime();
     });
     on('loadedmetadata', () => {
       // The preferred stream, chosen before any seek of this load completes (see audioTracks.ts).
       selectAudioTrack(el, this.audioTrack);
+      this.loadState = nextSourceLoad(this.loadState, { type: 'loadedMetadata' }).load;
       if (this.state === 'loading') this.setState('ready');
       this.emitTime();
     });
@@ -90,6 +95,7 @@ export class SourcePlayer {
       const failedPath = this.resolution.path;
       if (failedPath) for (const cb of loadErrorListeners) { try { cb(failedPath); } catch { /* ignore listener failures */ } }
       this.resolution = { ...this.resolution, reason: msg };
+      this.loadState = nextSourceLoad(this.loadState, { type: 'error', reason: msg }).load;
       this.stopLoop();
       this.playing = false;
       this.clock.stop();
@@ -119,13 +125,15 @@ export class SourcePlayer {
   }
 
   /** Load a media item. Returns the path resolution so the UI can explain why nothing plays. */
-  load(media: MediaItem | null, opts: { useProxies: boolean }): PlaybackPathResolution {
+  load(media: MediaItem | null, opts: { useProxies: boolean; forceReload?: boolean }): PlaybackPathResolution {
     this.pause();
     this.media = media;
     this.lastSteppedFrame = -1;
     this.seekPending = false;
+    this.seekPendingSince = 0;
     if (!media) {
       this.resolution = { path: null, usingProxy: false };
+      this.loadState = nextSourceLoad(this.loadState, { type: 'clear' }).load;
       this.clearSrc();
       this.setState('empty');
       return this.resolution;
@@ -134,6 +142,7 @@ export class SourcePlayer {
     this.probedDuration = mediaDurationSeconds(media);
     this.resolution = resolvePlaybackPath(media, opts.useProxies);
     if (!this.resolution.path) {
+      this.loadState = nextSourceLoad(this.loadState, { type: 'unresolved', reason: this.resolution.reason ?? 'Media unavailable' }).load;
       this.clearSrc();
       this.setState('error');
       return this.resolution;
@@ -145,12 +154,25 @@ export class SourcePlayer {
     // sought stalls Chromium. The caller seeks back after load().
     const otherTrack = this.audioTrack >= 0 && this.el.readyState >= 1 && this.el.audioTracks !== undefined
       && this.audioTrack < this.el.audioTracks.length && enabledAudioTrack(this.el) !== this.audioTrack;
-    if (this.el.src !== url || otherTrack) {
+    const step = nextSourceLoad(this.loadState, {
+      type: 'requestUrl',
+      url,
+      forceReload: opts.forceReload || otherTrack || this.el.src !== url,
+      elementReady: this.el.readyState >= 1,
+    });
+    this.loadState = step.load;
+    if (step.load.kind === 'failed') {
+      // Keep the prior failure reason visible instead of replacing the error card with an infinite spinner (#179 section 7).
+      this.resolution = { ...this.resolution, reason: step.load.reason };
+      this.setState('error');
+      return this.resolution;
+    }
+    if (step.shouldReload) {
       this.el.src = url;
       this.el.load();
       this.setState('loading');
     } else {
-      this.setState(this.el.readyState >= 1 ? 'ready' : 'loading');
+      this.setState(step.load.kind === 'ready' ? 'ready' : 'loading');
     }
     this.clock.seek(0);
     return this.resolution;
@@ -171,14 +193,15 @@ export class SourcePlayer {
     if (this.destroyed || !this.resolution.path || this.state === 'error') return;
     if (this.playing) return;
     if (this.rate === 0) this.rate = 1;
-    const t = this.currentTime();
+    let startT = this.currentTime();
     const dur = this.duration();
     // Restart from the start/end when at the boundary in the direction of travel.
-    if (this.rate > 0 && dur > 0 && t >= dur - 1e-3) this.seekInternal(0);
-    if (this.rate < 0 && t <= 1e-3) this.seekInternal(Math.max(0, dur - 1 / this.fpsValue()));
+    if (this.rate > 0 && dur > 0 && startT >= dur - 1e-3) { startT = 0; this.seekInternal(startT); }
+    if (this.rate < 0 && startT <= 1e-3) { startT = Math.max(0, dur - 1 / this.fpsValue()); this.seekInternal(startT); }
+    // Read and hand over position BEFORE setting playing=true so stepped mode (J or >4x) never reads a stale clock (#179 section 7).
     this.playing = true;
     this.clock.setRate(this.rate);
-    this.clock.start(this.currentTime());
+    this.clock.start(startT);
     this.applyMode();
     this.startLoop();
     this.setState('playing');
@@ -217,7 +240,8 @@ export class SourcePlayer {
   seek(seconds: number): void {
     const t = this.snap(seconds);
     this.seekInternal(t);
-    if (this.playing) this.clock.seek(t);
+    // Always keep the clock in step with seeks (even while paused) so stepped starts & 8x loop never read a stale clock (#179 section 7).
+    this.clock.seek(t);
     this.emitTime();
   }
 
@@ -300,7 +324,8 @@ export class SourcePlayer {
     if (!this.resolution.path) return;
     if (Math.abs(this.elTime() - t) < 1e-4) return;
     this.seekPending = true;
-    try { this.el.currentTime = toElementTime(t, this.offset()); } catch { this.seekPending = false; }
+    this.seekPendingSince = performance.now();
+    try { this.el.currentTime = toElementTime(t, this.offset()); } catch { this.seekPending = false; this.seekPendingSince = 0; }
   }
 
   /** Put the element into native or stepped mode according to the rate. */
@@ -364,6 +389,11 @@ export class SourcePlayer {
         this.setState('ready');
         for (const cb of this.endedCbs) cb();
         return;
+      }
+      // Clear a stalled Chromium paused seek so stepped playback does not freeze (#179 section 7).
+      if (this.seekPending && this.seekPendingSince > 0 && performance.now() - this.seekPendingSince >= STEPPED_SEEK_STALL_MS) {
+        this.seekPending = false;
+        this.seekPendingSince = 0;
       }
       const frame = secondsToFramesFloor(Math.max(0, t), this.fps);
       if (frame !== this.lastSteppedFrame && !this.seekPending) {

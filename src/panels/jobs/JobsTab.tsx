@@ -25,12 +25,13 @@ const KIND_LABEL: Record<JobKind, string> = {
 const STATUS_BADGE: Record<JobStatus, { label: string; cls: string }> = {
   queued: { label: 'Queued', cls: 'dim' },
   running: { label: 'Running', cls: '' },
+  canceling: { label: 'Canceling', cls: 'warn' },
   done: { label: 'Done', cls: 'ok' },
   failed: { label: 'Failed', cls: 'danger' },
   canceled: { label: 'Canceled', cls: 'dim' },
 };
 
-const isActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running';
+const isActive = (j: JobInfo) => j.status === 'queued' || j.status === 'running' || j.status === 'canceling';
 
 /** Re-renders once per second while `on`, for elapsed/ETA readouts. */
 function useClock(on: boolean): number {
