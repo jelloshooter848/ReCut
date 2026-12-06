@@ -742,9 +742,9 @@ describe('Windows workflow: the macOS dmg gate', () => {
 
   it('runs on every run on an Apple Silicon runner, and the e2e suite runs in its own job', () => {
     expect(jobIf(macos)).toBeUndefined();
-    expect(macos).toMatch(/^ {4}runs-on: macos-14$/m);
+    expect(macos).toMatch(/^ {4}runs-on: macos-15$/m);
     expect(jobIf(macosE2e)).toBeUndefined();
-    expect(macosE2e).toMatch(/^ {4}runs-on: macos-14$/m);
+    expect(macosE2e).toMatch(/^ {4}runs-on: macos-15$/m);
     expect(macosE2e).toContain('./scripts/mac/get-ffmpeg.sh --dest "$RUNNER_TEMP/ff"');
     expect(macosE2e).toContain('npx playwright test -c tests/e2e/playwright.config.ts');
     // The e2e suite stays arm64 only (native on the runner): no matrix, no arch.
