@@ -114,7 +114,7 @@ and can't be opened" (a build whose signature was broken in transit), run
 `xattr -dr com.apple.quarantine /Applications/ReCut.app` in Terminal and open it again.
 
 macOS builds come from the `macos` job of `.github/workflows/windows.yml`, one matrix leg per processor
-(`arm64`, `x64`), both on a `macos-14` (Apple Silicon) runner: `scripts/mac/get-ffmpeg.sh --arch <arm64|x64>`
+(`arm64`, `x64`), both on a `macos-15` (Apple Silicon) runner: `scripts/mac/get-ffmpeg.sh --arch <arm64|x64>`
 downloads a pinned, checksum-verified FFmpeg build of that architecture (jellyfin-ffmpeg, the same FFmpeg 8.1 release
 for both, with libx264, libx265 and libass), checks that it is that architecture only, loads only macOS's own
 libraries and runs on macOS 12 or newer, and writes `FFMPEG-LICENSE.txt` and `FFMPEG-BUILD.txt` next to it;

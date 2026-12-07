@@ -20,13 +20,13 @@ name: Windows build
 #              engine, the x86-64 AppImage (scripts/linux/get-ffmpeg.sh bundles FFmpeg and its licence files,
 #              scripts/linux/get-whisper.sh builds whisper.cpp), an AppImage smoke test (FUSE-mounted and
 #              --appimage-extract-and-run), and the ReCut-linux artifact (every run)
-#   macos      a matrix over arch [arm64, x64], both on macos-14 (Apple Silicon; the x64 leg runs its binaries under
+#   macos      a matrix over arch [arm64, x64], both on macos-15 (Apple Silicon; the x64 leg runs its binaries under
 #              Rosetta 2): typecheck, unit tests with the bundled FFmpeg of that arch (scripts/mac/get-ffmpeg.sh --arch)
 #              and speech-to-text engine (scripts/mac/get-whisper.sh --arch), the dmg of that arch (Developer ID signed
 #              and notarized when the signing secrets are set, ad-hoc signed otherwise; a release run fails unless it
 #              is signed and notarized), code-signature checks, a smoke test of the app inside the mounted dmg, and the
 #              ReCut-macos-arm64 / ReCut-macos-x64 artifacts (every run)
-#   macos-e2e  the end-to-end suite on macos-14 (arm64 only)
+#   macos-e2e  the end-to-end suite on macos-15 (arm64 only)
 #   publish    needs installer, tests, e2e, launcher, linux, macos (both legs) and macos-e2e. Runs only on a real
 #              release run (installer output release == 'true') and only when all of them succeeded (default
 #              success() semantics: a failed, cancelled or skipped gate skips it), then checks the release files,
@@ -802,7 +802,7 @@ jobs:
   # The macOS release gate (docs/ROADMAP.md §19): unit tests on macOS, the dmg with a bundled FFmpeg
   # (scripts/mac/get-ffmpeg.sh) and speech-to-text engine (scripts/mac/get-whisper.sh), the code-signature checks, and
   # a smoke test of the app inside the mounted dmg. Required like the Windows and Linux gates: the publish job needs
-  # both legs and attaches both dmgs, so a red macOS leg stops the release. macos-14 is an Apple Silicon runner; the
+  # both legs and attaches both dmgs, so a red macOS leg stops the release. macos-15 is an Apple Silicon runner; the
   # bundled FFmpeg needs macOS 12 or newer (build.mac.minimumSystemVersion).
   #
   # Two downloads, one matrix leg each (owner's decision): ReCut-<version>-macos-arm64.dmg (Apple Silicon) and
@@ -831,7 +831,7 @@ jobs:
   # A pull request from a branch of this repository gets the secrets and signs its test build like a push does.
   macos:
     name: macOS ${{ matrix.arch }} dmg + smoke test
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1269,7 +1269,7 @@ jobs:
           else
             how='It is an unsigned (ad-hoc signed) test build: on first launch macOS refuses to open it; allow it under System Settings › Privacy & Security › Open Anyway (docs/INSTALL.md).'
           fi
-          if [ "$MAC_ARCH" = x64 ]; then where='on macos-14 (Apple Silicon) under Rosetta 2; it has not run on an Intel Mac'; else where='on macos-14'; fi
+          if [ "$MAC_ARCH" = x64 ]; then where='on macos-15 (Apple Silicon) under Rosetta 2; it has not run on an Intel Mac'; else where='on macos-15'; fi
           {
             echo "**macOS dmg ($LABEL): \`$f\` is in this run's Artifacts (ReCut-macos-$MAC_ARCH).**"
             echo ''
@@ -1282,7 +1282,7 @@ jobs:
   # logged-in desktop session, so Electron opens real windows; no xvfb is needed.
   macos-e2e:
     name: End-to-end tests on macOS
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
