@@ -21,12 +21,10 @@ import zlib from 'node:zlib';
 import { parentPort, workerData } from 'node:worker_threads';
 
 // tesseract.js internals: untyped CommonJS, bundled into this file by esbuild.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const workerScript = require('tesseract.js/src/worker-script') as {
   dispatchHandlers(packet: unknown, send: (msg: unknown) => void): void;
   setAdapter(adapter: Record<string, unknown>): void;
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { relaxedSimd } = require('wasm-feature-detect') as { relaxedSimd(): Promise<boolean> };
 
 export type CoreVariant = 'relaxedsimd-lstm' | 'lstm';
@@ -46,7 +44,6 @@ function coreFile(variant: CoreVariant): string {
 function loadCoreModule(variant: CoreVariant): CoreFactory {
   const file = coreFile(variant);
   if (!fs.existsSync(file)) throw new Error(`OCR core missing: ${file}`);
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const mod = require(file) as CoreFactory | { default: CoreFactory };
   return typeof mod === 'function' ? mod : mod.default;
 }

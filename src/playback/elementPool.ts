@@ -174,7 +174,9 @@ export class MediaElementPool {
       el.setAttribute('playsinline', '');
       (el as HTMLVideoElement).disableRemotePlayback = true;
     }
-    el.removeAttribute('crossorigin');
+    // recut-media:// serves Access-Control-Allow-Origin: *; setting crossOrigin='anonymous' keeps
+    // 2D canvas draws untainted and lets Web Audio createMediaElementSource read audio on Chromium 156+ (Electron 45).
+    el.crossOrigin = 'anonymous';
     el.muted = role.startsWith('video') || role === 'warm';
     el.defaultMuted = el.muted;
     el.loop = false;

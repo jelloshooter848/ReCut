@@ -277,7 +277,7 @@ smoke-tested) straight to the `rc` → `main` PR.
 ### What gates a release
 
 `.github/workflows/windows.yml` (display name "Windows build"; it builds Linux and macOS too) has seven required
-jobs, the release gates. They run in parallel, four on `windows-latest`, one on `ubuntu-22.04` and two on `macos-14`
+jobs, the release gates. They run in parallel, four on `windows-latest`, one on `ubuntu-22.04` and two on `macos-15`
 (`macos` runs twice, once per dmg; `needs: macos` waits for both legs, and `fail-fast: false` lets both finish and
 report even when one fails):
 
@@ -288,8 +288,8 @@ report even when one fails):
 | `e2e` (End-to-end tests on Windows) | The Playwright suite driving the built app. |
 | `launcher` (Start ReCut.cmd from a fresh clone) | `Start ReCut.cmd -Smoke`, which requires the speech-to-text engine and OCR (the list of required results it shares with the installer's smoke test, `scripts/smoke-requirements.json`). |
 | `linux` (Linux AppImage + tests) | On `ubuntu-22.04`: typecheck, the vitest suite and the Playwright suite under xvfb, all with the FFmpeg that gets bundled; builds the x86-64 AppImage with that FFmpeg (`scripts/linux/get-ffmpeg.sh`), checks the OCR packaging budget and the bundled FFmpeg files, and smoke-tests the AppImage twice, mounted with FUSE and with `--appimage-extract-and-run` (media protocol, encode + probe with the FFmpeg inside the AppImage, licence files, OCR worker, UI mounted). Uploads the `ReCut-linux` artifact. |
-| `macos` (macOS arm64 / x64 dmg + smoke test) | A matrix over `arm64` and `x64`, both on `macos-14` (Apple Silicon; the x64 leg runs its programs under Rosetta 2, never on Intel hardware): typecheck and the vitest suite with the FFmpeg and speech-to-text engine that get bundled; builds that arch's dmg, Developer ID signed and notarized when the signing secrets are set ([MACOS-SIGNING.md](MACOS-SIGNING.md)); checks the OCR packaging budget, the bundled FFmpeg and engine files (that arch only) and the signature of every binary (plus Gatekeeper and the stapled ticket when signed); mounts the dmg and smoke-tests the app inside it. **On a release run it fails unless all five signing secrets are set and the app is signed, notarized and stapled**; a test build without the secrets is ad-hoc signed. Uploads the `ReCut-macos-arm64` / `ReCut-macos-x64` artifact. |
-| `macos-e2e` (End-to-end tests on macOS) | The Playwright suite on `macos-14` (arm64 only). |
+| `macos` (macOS arm64 / x64 dmg + smoke test) | A matrix over `arm64` and `x64`, both on `macos-15` (Apple Silicon; the x64 leg runs its programs under Rosetta 2, never on Intel hardware): typecheck and the vitest suite with the FFmpeg and speech-to-text engine that get bundled; builds that arch's dmg, Developer ID signed and notarized when the signing secrets are set ([MACOS-SIGNING.md](MACOS-SIGNING.md)); checks the OCR packaging budget, the bundled FFmpeg and engine files (that arch only) and the signature of every binary (plus Gatekeeper and the stapled ticket when signed); mounts the dmg and smoke-tests the app inside it. **On a release run it fails unless all five signing secrets are set and the app is signed, notarized and stapled**; a test build without the secrets is ad-hoc signed. Uploads the `ReCut-macos-arm64` / `ReCut-macos-x64` artifact. |
+| `macos-e2e` (End-to-end tests on macOS) | The Playwright suite on `macos-15` (arm64 only). |
 
 The macos job decides "release or test build" itself, by the same rules as the installer job's release metadata
 step (it runs in parallel and cannot wait for it), in its first step, so a release run without the signing secrets
@@ -617,3 +617,20 @@ Before this standard, CI published every branch build as `v0.1.0-win.<run>` ("Re
 and until 7 October 2026 it published every non-release build as a dev prerelease `v<version>-dev.<run>`. Neither
 kind is created any more, and neither tag pattern starts a build. The existing ones still exist; the owner may delete
 them (release and tag) from the GitHub Releases page; agents must not.
+
+## Updating pinned FFmpeg downloads
+
+Every platform's FFmpeg download script pins immutable release URLs and checks their SHA-256 before extracting
+([#185](https://github.com/jelloshooter848/ReCut/issues/185)):
+
+- **Windows** (`scripts/windows/get-ffmpeg.ps1`): pinned to versioned release archives from `GyanD/codexffmpeg` (primary)
+  and end-of-month `BtbN/FFmpeg-Builds` releases (fallback).
+- **Linux** (`scripts/linux/get-ffmpeg.sh`): pinned to end-of-month `BtbN/FFmpeg-Builds` releases (retained permanently).
+- **macOS** (`scripts/mac/get-ffmpeg.sh`): pinned to `jellyfin-ffmpeg` portable arm64 and x64 releases plus `COPYING.GPLv3`.
+
+To bump a platform's FFmpeg version:
+
+1. Pick an immutable release tag (never `latest` or a rolling branch archive).
+2. Download the archive (or read the official GitHub asset `digest` / `checksums.sha256`) and verify its SHA-256 locally.
+3. Update the URL and SHA-256 entry in the platform's script, keeping the GPL licence and build-record checks intact.
+4. Run the platform's CI gate (and `tests/unit/release-workflow.test.ts`) to verify extraction, smoke test, and codecs (`libx264`, `libx265`, `libass`).

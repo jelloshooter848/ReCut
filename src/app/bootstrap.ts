@@ -39,6 +39,7 @@ export const menuCommandMap: Record<string, string> = {
   'mark.clear': COMMAND_IDS.clearInOut,
   'clip.enable': COMMAND_IDS.toggleClipEnabled,
   'clip.link': COMMAND_IDS.linkUnlink,
+  'clip.normalizeLoudness': 'clip.normalizeLoudness',
   'view.zoomIn': COMMAND_IDS.zoomIn,
   'view.zoomOut': COMMAND_IDS.zoomOut,
   'view.zoomToFit': COMMAND_IDS.zoomToFit,
@@ -57,6 +58,7 @@ export const menuCommandMap: Record<string, string> = {
   'help.keyboardShortcuts': COMMAND_IDS.openShortcuts,
   // Names sent by electron/menu.ts whose ids are registered by src/app/commands.ts / project.ts (identity mappings kept explicit).
   'file.clearRecent': 'file.clearRecent',
+  'file.openBackup': 'file.openBackup',
   'file.importSubtitles': 'file.importSubtitles',
   'sequence.duplicate': 'sequence.duplicate',
   'sequence.duplicateWithoutDisabled': 'sequence.duplicateWithoutDisabled',
@@ -66,12 +68,22 @@ export const menuCommandMap: Record<string, string> = {
   'app.whisperModels': 'app.whisperModels',
   'help.about': 'help.about',
   'help.checkForUpdates': 'help.checkForUpdates',
+  'help.showLogs': 'help.showLogs',
+  'help.copyDiagnostics': 'help.copyDiagnostics',
 };
+
+const MENU_ALLOWED_IN_MODAL = new Set<string>([
+  COMMAND_IDS.save, COMMAND_IDS.saveAs, 'help.about', 'help.checkForUpdates', 'help.showLogs', 'help.copyDiagnostics',
+]);
 
 /** Dispatch a menu command string. Returns true when a command ran. */
 export function dispatchMenuCommand(command: string): boolean {
   const id = menuCommandMap[command] ?? command;
   if (!getCommand(id)) { console.warn(`[menu] no command for '${command}'`); return false; }
+  // Respect open modal dialogs the same way keyboard shortcuts do (#179 section 14).
+  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"][aria-modal="true"]') && !MENU_ALLOWED_IN_MODAL.has(id)) {
+    return false;
+  }
   return runCommand(id);
 }
 

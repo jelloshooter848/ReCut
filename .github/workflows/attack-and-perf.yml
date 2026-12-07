@@ -1,0 +1,49 @@
+name: Attack and performance suites
+
+# Runs the media measurement attack suite (tests/attack) and the performance gate (npm run perf:check)
+# on pushes to rc, on a weekly schedule, and on manual dispatch (#192). The fast hostile-input QA suite
+# (tests/attack-qa) runs on every PR and push inside the Linux job of windows.yml.
+on:
+  push:
+    branches: [rc]
+    paths-ignore: ['**/*.md', 'docs/**']
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: attack-perf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  attack-and-perf:
+    name: Media attack & performance gate (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Ensure xvfb is installed
+        timeout-minutes: 10
+        run: |
+          if ! dpkg -s xvfb > /dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends xvfb
+          fi
+      - run: npm ci --no-audit --no-fund
+      - name: Download FFmpeg and put it on PATH
+        run: |
+          ./scripts/linux/get-ffmpeg.sh --dest resources/ffmpeg
+          echo "$GITHUB_WORKSPACE/resources/ffmpeg" >> "$GITHUB_PATH"
+      - name: Media attack suite (vitest)
+        run: npx vitest run -c tests/attack/vitest.config.ts
+      - name: Build app
+        run: npm run build
+      - name: Performance gate
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" npm run perf:check -- --skip-build

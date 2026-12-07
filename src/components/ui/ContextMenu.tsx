@@ -18,7 +18,15 @@ export interface MenuItem {
   title?: string;
 }
 
-interface MenuState { open: boolean; x: number; y: number; items: MenuItem[]; anchorRect?: DOMRect | null }
+interface MenuState {
+  open: boolean;
+  x: number;
+  y: number;
+  items: MenuItem[];
+  anchorRect?: DOMRect | null;
+  returnFocus?: HTMLElement | null;
+  restoreFocusOnClose?: boolean;
+}
 
 let state: MenuState = { open: false, x: 0, y: 0, items: [] };
 const listeners = new Set<() => void>();
@@ -31,10 +39,18 @@ export function openContextMenu(items: MenuItem[], at: { x: number; y: number } 
   if (at instanceof HTMLElement) { anchorRect = at.getBoundingClientRect(); x = anchorRect.left; y = anchorRect.bottom + 2; }
   else if ('clientX' in at) { x = at.clientX; y = at.clientY; if ('preventDefault' in at) at.preventDefault(); }
   else { x = at.x; y = at.y; }
-  state = { open: true, x, y, items, anchorRect };
+  const active = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Preserve the original focus target if a context menu is reopened while already open.
+  const returnFocus = state.open ? state.returnFocus : (active && !active.closest('.menu') ? active : null);
+  state = { open: true, x, y, items, anchorRect, returnFocus, restoreFocusOnClose: true };
   emit();
 }
-export function closeContextMenu() { if (state.open) { state = { ...state, open: false }; emit(); } }
+export function closeContextMenu(options?: { restoreFocus?: boolean }) {
+  if (state.open) {
+    state = { ...state, open: false, restoreFocusOnClose: options?.restoreFocus ?? true };
+    emit();
+  }
+}
 export function isContextMenuOpen() { return state.open; }
 
 /** Hook returning helpers to open a context menu at the pointer or anchored under an element. */
@@ -51,11 +67,12 @@ function clampToViewport(x: number, y: number, w: number, h: number) {
   return { x, y };
 }
 
-function MenuList({ items, x, y, depth, onClose }: { items: MenuItem[]; x: number; y: number; depth: number; onClose: () => void }) {
+function MenuList({ items, x, y, depth, onClose, onCloseSub, autoHighlight }: { items: MenuItem[]; x: number; y: number; depth: number; onClose: () => void; onCloseSub?: () => void; autoHighlight?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
-  const [sub, setSub] = useState<{ index: number; x: number; y: number } | null>(null);
-  const [hi, setHi] = useState(-1);
+  const [sub, setSub] = useState<{ index: number; x: number; y: number; fromKeyboard?: boolean } | null>(null);
+  const selectable = items.map((it, i) => (!it.separator && !it.heading && !it.disabled ? i : -1)).filter((i) => i >= 0);
+  const [hi, setHi] = useState(() => (autoHighlight && selectable.length ? selectable[0] : -1));
   useLayoutEffect(() => {
     const el = ref.current; if (!el) return;
     const r = el.getBoundingClientRect();
@@ -64,28 +81,36 @@ function MenuList({ items, x, y, depth, onClose }: { items: MenuItem[]; x: numbe
     setPos(clampToViewport(nx, ny, r.width, r.height));
   }, [x, y, depth]);
 
-  const selectable = items.map((it, i) => (!it.separator && !it.heading && !it.disabled ? i : -1)).filter((i) => i >= 0);
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
+      if (!selectable.length) return;
       const idx = selectable.indexOf(hi);
       const next = e.key === 'ArrowDown' ? selectable[(idx + 1) % selectable.length] : selectable[(idx - 1 + selectable.length) % selectable.length];
       if (next !== undefined) setHi(next);
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      const it = items[hi]; if (it) activate(it, hi, e.currentTarget.children[hi] as HTMLElement | undefined);
+      const it = items[hi]; if (it) activate(it, hi, e.currentTarget.children[hi] as HTMLElement | undefined, true);
     } else if (e.key === 'ArrowRight') {
-      const it = items[hi]; if (it?.submenu) openSub(hi, e.currentTarget.children[hi] as HTMLElement);
+      const it = items[hi];
+      if (it?.submenu) {
+        e.preventDefault();
+        openSub(hi, e.currentTarget.children[hi] as HTMLElement, true);
+      }
+    } else if (e.key === 'ArrowLeft' && depth > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseSub?.();
     }
   };
-  const openSub = (i: number, el: HTMLElement | undefined) => {
+  const openSub = (i: number, el: HTMLElement | undefined, fromKeyboard = false) => {
     if (!el) return;
     const r = el.getBoundingClientRect();
-    setSub({ index: i, x: r.right + 2, y: r.top - 4 });
+    setSub({ index: i, x: r.right + 2, y: r.top - 4, fromKeyboard });
   };
-  const activate = (it: MenuItem, i: number, el?: HTMLElement) => {
+  const activate = (it: MenuItem, i: number, el?: HTMLElement, fromKeyboard = false) => {
     if (it.disabled) return;
-    if (it.submenu) { openSub(i, el); return; }
+    if (it.submenu) { openSub(i, el, fromKeyboard); return; }
     it.onSelect?.();
     if (!it.keepOpen) onClose();
   };
@@ -101,8 +126,10 @@ function MenuList({ items, x, y, depth, onClose }: { items: MenuItem[]; x: numbe
           return (
             <div
               key={i} role="menuitem" aria-disabled={it.disabled} title={it.title}
+              aria-haspopup={it.submenu ? 'menu' : undefined}
+              aria-expanded={it.submenu ? sub?.index === i : undefined}
               className={['menu-item', it.disabled ? 'disabled' : '', sub?.index === i || hi === i ? 'open' : ''].filter(Boolean).join(' ')}
-              onMouseEnter={(e) => { setHi(i); if (it.submenu) openSub(i, e.currentTarget); else setSub(null); }}
+              onMouseEnter={(e) => { setHi(i); if (it.submenu) openSub(i, e.currentTarget, false); else setSub(null); }}
               onClick={(e) => activate(it, i, e.currentTarget)}
             >
               {it.checked ? <Check className="menu-check" /> : Icon ? <Icon className="menu-icon" /> : null}
@@ -114,7 +141,13 @@ function MenuList({ items, x, y, depth, onClose }: { items: MenuItem[]; x: numbe
         })}
       </div>
       {sub && items[sub.index]?.submenu ? (
-        <MenuList items={items[sub.index].submenu!} x={sub.x} y={sub.y} depth={depth + 1} onClose={onClose} />
+        <MenuList
+          items={items[sub.index].submenu!}
+          x={sub.x} y={sub.y} depth={depth + 1}
+          onClose={onClose}
+          autoHighlight={sub.fromKeyboard}
+          onCloseSub={() => { setSub(null); ref.current?.focus(); }}
+        />
       ) : null}
     </>
   );
@@ -123,11 +156,28 @@ function MenuList({ items, x, y, depth, onClose }: { items: MenuItem[]; x: numbe
 /** Render once in App. Hosts the global context menu. */
 export function ContextMenuHost() {
   const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !s.open && s.restoreFocusOnClose && s.returnFocus?.isConnected) {
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) {
+        s.returnFocus.focus({ preventScroll: true });
+      }
+    }
+    wasOpen.current = s.open;
+  }, [s.open, s.restoreFocusOnClose, s.returnFocus]);
+
   useEffect(() => {
     if (!s.open) return;
-    const onDown = (e: MouseEvent) => { if (!(e.target as HTMLElement).closest?.('.menu')) closeContextMenu(); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeContextMenu(); } };
-    const onBlur = () => closeContextMenu();
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.('.menu')) {
+        const clickedFocusable = !!target?.closest?.('button, input, textarea, select, a[href], [tabindex]');
+        closeContextMenu({ restoreFocus: !clickedFocusable });
+      }
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeContextMenu({ restoreFocus: true }); } };
+    const onBlur = () => closeContextMenu({ restoreFocus: false });
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('blur', onBlur);
@@ -140,5 +190,5 @@ export function ContextMenuHost() {
     };
   }, [s.open]);
   if (!s.open) return null;
-  return <MenuList items={s.items} x={s.x} y={s.y} depth={0} onClose={closeContextMenu} />;
+  return <MenuList items={s.items} x={s.x} y={s.y} depth={0} onClose={() => closeContextMenu({ restoreFocus: true })} />;
 }

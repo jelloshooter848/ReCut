@@ -10,6 +10,7 @@ import { findClip } from '@shared/timeline';
 import type { PanelProps } from '@/panels/registry';
 import { useStore } from '@/state';
 import { Button, Dialog, EmptyState, IconButton, SearchField, Select, TextField, Toggle } from '@/components/ui';
+import { reconcileEdit } from '@/components/ui/reconcileEdit';
 import { toast } from '@/components/ui/toastStore';
 import './continuity.css';
 
@@ -132,8 +133,13 @@ export function ContinuityPanel({ active }: PanelProps) {
   const startEdit = useCallback((r: IssueRow) => { setFocusedId(r.marker.id); setEditingId(r.marker.id); }, []);
   const endEdit = useCallback(() => setEditingId(null), []);
 
-  // Keep focus row valid.
+  // Keep focus row valid and end inline edit if the row is filtered or deleted (#179 section 14).
   useEffect(() => { if (focusedId && !rows.some((r) => r.marker.id === focusedId)) setFocusedId(rows[0]?.marker.id ?? null); }, [rows, focusedId]);
+  useEffect(() => {
+    if (!editingId) return;
+    const next = reconcileEdit(editingId, rows.map((r) => r.marker.id));
+    if (next !== editingId) setEditingId(next);
+  }, [rows, editingId]);
   // Follow timeline marker selection.
   useEffect(() => { if (selectedMarkerId && rows.some((r) => r.marker.id === selectedMarkerId)) setFocusedId(selectedMarkerId); }, [selectedMarkerId, rows]);
 

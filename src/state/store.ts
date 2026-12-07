@@ -19,6 +19,9 @@ import { withoutCopiedTranscripts } from '../../shared/transcripts';
 import { mergeCueText, rescaleWords, retextWords, splitCueText } from '../../shared/cueEdit';
 import { isValidSubtitlePosition } from '../../shared/subtitlePosition';
 import { uid } from '../../shared/ids';
+import { idleSceneDetectStatus } from '../../shared/sceneDetectState';
+import { nextProxy } from '../../shared/proxyState';
+import { DEFAULT_EDIT_OWNER, IDLE_EDIT_SESSION, nextEditSession, type EditSession } from './editSession';
 import { fpsEquals, isValidFps, secondsToFrames } from '../../shared/time';
 import { createProject, createSequence, LiveView, SCENE_SEQUENCE_COLOR } from '../../shared/project';
 import {
@@ -37,7 +40,7 @@ import {
 } from '../../shared/timeline';
 import { centreClipName, centreExtraction } from '../../shared/audioChannels';
 import { addKeyframeAt, clearKeyframes, KEYFRAME_GROUPS, removeKeyframeAt, setInterpAt, type KeyframeGroup } from '../../shared/keyframes';
-import { emptyHistory, pushHistory, undoHistory, redoHistory, changedSequenceIds, undoLabel, redoLabel } from './history';
+import { carryViewState, emptyHistory, pushHistory, undoHistory, redoHistory, changedSequenceIds, undoLabel, redoLabel } from './history';
 import { proxyStreamStale } from '../playback/mediaSource';
 import type {
   RecutStore, StoreState, UIState, Recipe, SelectMode, Tool, DialogName, ToastKind, SequenceSettingsPatch,
@@ -422,10 +425,34 @@ export const useStore = create<RecutStore>()((set, get) => {
 
   /** Open batch (store.batch): commits inside it share one undo step, pushed when the outermost batch ends. */
   let openBatch: { snapshot: Project } | null = null;
+  /** Explicit edit session state machine (#179 section 2): tracks owner + base project snapshot. */
+  let editSession: EditSession = IDLE_EDIT_SESSION;
+
+  /** Close any open transient edit session as its own history entry before another commit lands. */
+  const flushEditSession = (label = 'Edit'): void => {
+    const step = nextEditSession(editSession, { type: 'externalCommit' });
+    editSession = step.session;
+    if (step.action.kind === 'pushHistory') {
+      const base = step.action.base;
+      const cur = get().project;
+      const stamped = stamp(base, cur);
+      set((s) => ({
+        project: stamped,
+        transaction: null,
+        dirty: true,
+        revision: s.revision + 1,
+        history: pushHistory(s.history, base, label),
+        ui: pruneUi(stamped, s.ui),
+      }));
+    } else if (get().transaction !== null) {
+      set({ transaction: null });
+    }
+  };
 
   /** `followMarkers: false` for recipes that replace a sequence wholesale (its markers are already right). */
   const commit = (label: string, recipe: Recipe, opts: { followMarkers?: boolean } = {}): boolean => {
     settleProjectFreeze();
+    if (!openBatch && editSession.kind === 'open') flushEditSession();
     const prev = get().project;
     const produced = produce(prev, recipe);
     if (produced === prev) return false;
@@ -595,34 +622,93 @@ export const useStore = create<RecutStore>()((set, get) => {
       }
     },
 
-    beginTransaction() {
-      if (get().transaction) return;
-      set({ transaction: get().project });
+    beginTransaction(owner: symbol = DEFAULT_EDIT_OWNER) {
+      const step = nextEditSession(editSession, { type: 'begin', owner, base: get().project });
+      editSession = step.session;
+      if (step.action.kind === 'pushHistory') {
+        const base = step.action.base;
+        const cur = get().project;
+        const next = stamp(base, cur);
+        set((s) => ({
+          project: next,
+          transaction: next,
+          dirty: true,
+          revision: s.revision + 1,
+          history: pushHistory(s.history, base, 'Edit'),
+          ui: pruneUi(next, s.ui),
+        }));
+        editSession = { kind: 'open', owner, base: next, dirty: false };
+        return;
+      }
+      if (editSession.kind === 'open' && get().transaction !== editSession.base) {
+        set({ transaction: editSession.base });
+      }
     },
-    updateTransient(recipe) {
-      if (!get().transaction) set({ transaction: get().project });
+    updateTransient(recipe, owner: symbol = DEFAULT_EDIT_OWNER) {
+      const step = nextEditSession(editSession, { type: 'touch', owner, base: get().project });
+      editSession = step.session;
+      if (step.action.kind === 'pushHistory') {
+        const base = step.action.base;
+        const cur = get().project;
+        const flushed = stamp(base, cur);
+        set((s) => ({
+          project: flushed,
+          transaction: flushed,
+          dirty: true,
+          revision: s.revision + 1,
+          history: pushHistory(s.history, base, 'Edit'),
+          ui: pruneUi(flushed, s.ui),
+        }));
+        editSession = { kind: 'open', owner, base: flushed, dirty: true };
+      } else if (editSession.kind === 'open' && get().transaction !== editSession.base) {
+        set({ transaction: editSession.base });
+      }
       quiet(recipe);
     },
-    endTransaction(label) {
+    endTransaction(label, owner?: symbol) {
       const s = get();
-      const snapshot = s.transaction;
-      if (!snapshot) return false;
+      const step = nextEditSession(editSession, { type: 'commit', owner });
+      if (step.action.kind !== 'pushHistory') {
+        if (editSession.kind === 'idle' && s.transaction) {
+          // Fallback if tests set `transaction` directly via setState.
+          const snapshot = s.transaction;
+          if (snapshot === s.project) { set({ transaction: null }); return false; }
+          settleProjectFreeze();
+          const next = stamp(snapshot, s.project);
+          set({ project: next, transaction: null, dirty: true, revision: s.revision + 1, history: pushHistory(s.history, snapshot, label), ui: pruneUi(next, s.ui) });
+          return true;
+        }
+        return false;
+      }
+      editSession = step.session;
+      const snapshot = step.action.base;
       if (snapshot === s.project) { set({ transaction: null }); return false; }
       settleProjectFreeze();
       const next = stamp(snapshot, s.project);
       set({ project: next, transaction: null, dirty: true, revision: s.revision + 1, history: pushHistory(s.history, snapshot, label), ui: pruneUi(next, s.ui) });
       return true;
     },
-    cancelTransaction() {
+    cancelTransaction(owner?: symbol) {
       const s = get();
-      if (!s.transaction) return;
-      set({ project: s.transaction, transaction: null, ui: pruneUi(s.transaction, s.ui) });
+      const step = nextEditSession(editSession, { type: 'cancel', owner });
+      let base: Project | null = null;
+      if (step.action.kind === 'restoreBase') {
+        editSession = step.session;
+        base = step.action.base;
+      } else if (editSession.kind === 'idle' && s.transaction) {
+        base = s.transaction;
+      }
+      if (!base) return;
+      // Preserve view state and non-undoable job mirrors (proxy/probe/sceneDetect) that arrived during the drag (#179 section 2).
+      const restored = carryViewState(base, s.project);
+      set({ project: restored, transaction: null, ui: pruneUi(restored, s.ui) });
     },
 
     // ---------------------------------------------------------------- project
     newProject(name = 'Untitled Project') {
       relinkAwaitingProbe.clear();
       pendingFreeze = null; // a walk still freezing the previous project is not needed any more
+      editSession = IDLE_EDIT_SESSION;
       set((s) => ({
         project: createProject(name), projectPath: null, dirty: false, revision: s.revision + 1, loadedRevision: s.revision + 1,
         history: emptyHistory(s.history.limit),
@@ -631,6 +717,7 @@ export const useStore = create<RecutStore>()((set, get) => {
     },
     loadProjectData(loaded, path) {
       relinkAwaitingProbe.clear();
+      editSession = IDLE_EDIT_SESSION;
       // Whisper transcripts now show live in T lanes (#112): drop the copies older builds put in subtitle tracks.
       const project = withoutCopiedTranscripts(loaded);
       set((s) => ({
@@ -797,6 +884,7 @@ export const useStore = create<RecutStore>()((set, get) => {
       });
     },
     setSceneDetectStatus(id, status) { quiet((d) => { const m = d.media[id]; if (m) m.sceneDetectStatus = status; }); },
+    setWaveformStatus(id, status) { quiet((d) => { const m = d.media[id]; if (m && m.waveformStatus !== status) m.waveformStatus = status; }); },
     setDetectedScenes(id, boundaries, duration, nameFor) {
       // Detection results also arrive from a background job (a mirror: not dirty, the job's cache makes them again);
       // edits to the scenes (rename/merge/split) stay undoable and mark the project dirty.
@@ -812,6 +900,7 @@ export const useStore = create<RecutStore>()((set, get) => {
         }
         m.detectedScenes = scenes;
         m.sceneDetectStatus = 'done';
+        m.shotsRun = uid('srun');
         delete m.shotsEdited;
       });
     },
@@ -870,11 +959,25 @@ export const useStore = create<RecutStore>()((set, get) => {
       quiet((d) => {
         const m = d.media[id];
         if (!m) return;
+        const pathChanged = m.path !== newPath;
+        const prevSize = m.fileSize;
         m.path = newPath;
         m.offline = false;
         m.probeError = undefined;
         if (stat?.size !== undefined) m.fileSize = stat.size;
         if (stat?.mtimeMs !== undefined) m.fileMtime = stat.mtimeMs;
+        // Relinking invalidates a ready proxy (re-probe / restoreCachedProxies restores it by content key if
+        // the same file simply moved) or any proxy explicitly bound to a replaced file (#179 section 6).
+        const fileReplaced = pathChanged && (
+          m.proxy.status === 'ready'
+          || (prevSize !== undefined && stat?.size !== undefined && prevSize !== stat.size)
+          || (m.proxy.sourcePath !== undefined && m.proxy.sourcePath !== newPath)
+        );
+        if (fileReplaced) {
+          m.proxy = nextProxy(m.proxy, { type: 'relinked' });
+          delete m.channelProxies;
+          if (m.sceneDetectStatus === 'running') m.sceneDetectStatus = idleSceneDetectStatus(m.detectedScenes.length > 0);
+        }
       }, { dirty: true });
     },
     setOffline(id, offline) { quiet((d) => { const m = d.media[id]; if (m) m.offline = offline; }); },
@@ -1294,6 +1397,19 @@ export const useStore = create<RecutStore>()((set, get) => {
     },
     setClipAudio(seqId, clipId, patch) {
       commit('Audio', (d) => { const loc = d.sequences[seqId] && findClip(d.sequences[seqId], clipId); if (loc) Object.assign(loc.clip.audio, patch); });
+    },
+    setClipsGain(seqId, gains, label = 'Normalize loudness') {
+      const entries = Object.entries(gains);
+      if (!entries.length) return;
+      commit(label, (d) => {
+        const seq = d.sequences[seqId];
+        if (!seq) return;
+        for (const [clipId, gain] of entries) {
+          if (!Number.isFinite(gain)) continue;
+          const loc = findClip(seq, clipId);
+          if (loc && !loc.track.locked) loc.clip.audio.gain = gain;
+        }
+      });
     },
     setClipAudioStream(seqId, clipIds, index) {
       commit('Audio stream', (d) => {

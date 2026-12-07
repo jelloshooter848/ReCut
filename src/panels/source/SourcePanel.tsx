@@ -18,7 +18,7 @@ import { activeWordIndex } from '@/playback/subtitleWrap';
 import { subtitleAnchor } from '@shared/subtitlePosition';
 import { estimateWords, transcriptDisplayText } from '@shared/transcripts';
 import { resumeAudio } from '@/app/media';
-import { registerTransport, setActiveTransport, shuttle, useActiveTransportId, type Transport } from '@/app/transport';
+import { notifyTransportStarted, notifyTransportStopped, registerTransport, setActiveTransport, shuttle, useActiveTransportId, type Transport } from '@/app/transport';
 import { setClipDrag } from '@/app/dnd';
 import { Button, Dialog, EmptyState, IconButton, Select, Slider, TextField, TimecodeField, toast } from '@/components/ui';
 import { isEditableTarget } from '@/keyboard/useShortcuts';
@@ -146,18 +146,22 @@ export function SourcePanel({ focused, active }: PanelProps) {
     return a.edge === 'bottom' ? { bottom: `${(a.margin * 100).toFixed(2)}%` } : { top: `${(a.margin * 100).toFixed(2)}%`, bottom: 'auto' };
   }, [subtitlePosition]);
 
-  // Scene range (#150): the bar shows the opened shot / scene until Full file is chosen or the playhead leaves the range
-  // (playing past Out, stepping to another shot, typing a time). It arms once the playhead has been inside the range,
-  // so the moment before the opening seek lands does not count.
+  // Scene range (#150, #179 section 16): explicit 'waiting' | 'zoomed' | 'full' phase so toggling back
+  // from Full resets waiting cleanly and pressing '\' from End does not bounce straight back to Full.
   const zoomed = !!sceneView && !viewFull;
-  const armed = useRef(false);
-  useEffect(() => { armed.current = false; }, [sceneView?.start, sceneView?.end]);
+  const scenePhase = useRef<'waiting' | 'zoomed' | 'full'>('full');
+  useEffect(() => {
+    scenePhase.current = !sceneView || viewFull ? 'full' : 'waiting';
+  }, [sceneView?.start, sceneView?.end, viewFull]);
   useEffect(() => {
     if (!sceneView || viewFull) return;
     const tol = fps.den / fps.num;
     const inside = time >= sceneView.start - tol / 2 && time <= sceneView.end + tol;
-    if (inside) { armed.current = true; return; }
-    if (armed.current) useStore.getState().setSourceViewFull(true);
+    if (inside) { scenePhase.current = 'zoomed'; return; }
+    if (scenePhase.current === 'zoomed') {
+      scenePhase.current = 'full';
+      useStore.getState().setSourceViewFull(true);
+    }
   }, [time, sceneView, viewFull, fps]);
 
   // ------------------------------------------------------------- refs shared with the transport / callbacks
@@ -182,7 +186,11 @@ export function SourcePanel({ focused, active }: PanelProps) {
   // ------------------------------------------------------------- player lifecycle
   useEffect(() => {
     const sp = getPlayer();
-    const offState = sp.onStateChange((s) => setStatus({ ...s }));
+    const offState = sp.onStateChange((s) => {
+      setStatus({ ...s });
+      if (s.state === 'playing') notifyTransportStarted('source');
+      else notifyTransportStopped('source');
+    });
     const offTime = sp.onTime((t) => {
       setTime(t);
       const d = sp.duration(); if (d > 0) setDurationEl((prev) => (Math.abs(prev - d) > 1e-3 ? d : prev));
@@ -227,7 +235,6 @@ export function SourcePanel({ focused, active }: PanelProps) {
     if (resume > 0) sp.seek(resume);
     setTime(sp.currentTime());
     lastReported.current = resume;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadKey]);
 
   // Follow external changes to ui.sourceClip.time (Transcript / Scenes panels) without feedback from our own reports.
@@ -394,7 +401,7 @@ export function SourcePanel({ focused, active }: PanelProps) {
       <div ref={stageRef} className={['source-stage', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')}>
         {isImage ? (
           imagePath ? (
-            <img className={['source-image', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')} style={zoomStyle()} src={pathToMediaUrl(imagePath)} alt={media.name} draggable={false}
+            <img className={['source-image', zoom !== 'fit' ? 'zoomed' : ''].filter(Boolean).join(' ')} style={zoomStyle()} src={pathToMediaUrl(imagePath)} crossOrigin="anonymous" alt={media.name} draggable={false}
               data-testid="source-image" onError={() => setImageFailed(imagePath)} onLoad={() => setImageFailed((p) => (p === imagePath ? null : p))} />
           ) : null
         ) : (

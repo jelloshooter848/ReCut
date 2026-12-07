@@ -184,6 +184,7 @@ export function startSceneDetectJob(
     kind: 'sceneDetect',
     title: `Shot detection · ${path.basename(req.path)}`,
     mediaId: req.mediaId,
+    meta: { sourcePath: req.path },
     run: (ctx) => runSceneDetect(req, ctx),
   });
   trackInFlight(queue, inFlightSceneDetects, key, job.id);

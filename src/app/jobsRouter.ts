@@ -16,6 +16,8 @@
  * Note: status writes are quiet (not undoable) but per-tick progress is still NOT written to the store (only
  * status transitions); live progress is read from jobsStore by the UI.
  */
+import { nextProxy } from '@shared/proxyState';
+import { nextSceneDetectStatus } from '@shared/sceneDetectState';
 import { suggestJobFinished } from '@/panels/project/suggestScenes';
 import { mediaSpeechCues, nameFromSpeech } from '@shared/sceneNaming';
 import type { JobInfo } from '@shared/model';
@@ -35,7 +37,7 @@ import { isWhisperDownload, resumeTranscribe, useWhisperUi, whisperDownloadName 
 import { whisperLanguage, whisperModel, whisperTrackName, type TranscribeResult } from '@shared/whisper';
 import type { CollectResult } from '@shared/collect';
 
-interface ProxyResultLike { path: string; width?: number; height?: number; cached?: boolean; audioStreams?: number[] }
+interface ProxyResultLike { path: string; width?: number; height?: number; cached?: boolean; audioStreams?: number[]; sourcePath?: string }
 interface ExportResultLike { outputPath?: string; sidecarPath?: string; warnings?: string[]; sourceWarnings?: string[] }
 
 const handled = new Set<string>();
@@ -51,40 +53,62 @@ function claim(job: JobInfo): boolean {
 
 function routeProxy(job: JobInfo): void {
   const st = useStore.getState();
-  const media = job.mediaId ? st.project.media[job.mediaId] : undefined;
-  if (!media) return;
+  const targetIds = job.mediaIds?.length ? job.mediaIds : job.mediaId ? [job.mediaId] : [];
+  const targets = targetIds.map((id) => st.project.media[id]).filter((m): m is NonNullable<typeof m> => !!m);
+  if (targets.length === 0) return;
   switch (job.status) {
     case 'queued':
-      if (media.proxy.status === 'none' || media.proxy.status === 'failed') st.setProxy(media.id, { status: 'queued', progress: 0 });
-      break;
     case 'running':
-      if (media.proxy.status !== 'running') st.setProxy(media.id, { status: 'running', progress: job.progress || 0 });
+    case 'canceling':
+      for (const media of targets) {
+        const next = nextProxy(media.proxy, { type: 'jobUpdate', status: job.status, jobId: job.id, progress: job.progress || 0 });
+        if (next !== media.proxy) st.setProxy(media.id, next);
+      }
       break;
     case 'done': {
       if (!claim(job)) return;
       const r = (job.result ?? null) as ProxyResultLike | null;
-      if (!r?.path) { if (media.proxy.status !== 'failed') st.setProxy(media.id, { status: 'failed', error: 'Proxy job finished without a result' }); return; }
-      if (media.proxy.status === 'ready' && media.proxy.path === r.path) return; // already applied by another mirror
-      // Drop stale elements BEFORE the store change: setProxy synchronously re-renders the paused Program frame, which
-      // acquires a fresh element for the proxy path; invalidating afterwards disposed that element (BUG-6).
-      invalidateMediaPath(media.path);
-      invalidateMediaPath(r.path);
-      // Record the streams the proxy carries: a fallback proxy lacks the ones FFmpeg could not decode or encode.
-      st.setProxy(media.id, { status: 'ready', path: r.path, progress: 1, width: r.width, height: r.height, ...(Array.isArray(r.audioStreams) ? { audioStreams: [...r.audioStreams] } : {}) });
-      // The media's audio stream changed while this proxy was being built: it carries the old track.
-      if (requeueStaleProxy(media.id)) break;
-      if (!r.cached) toast('ok', `Proxy ready: ${media.name}`);
+      for (const media of targets) {
+        if (!r?.path) {
+          if (media.proxy.status !== 'failed') st.setProxy(media.id, nextProxy(media.proxy, { type: 'jobFailed', jobId: job.id, error: 'Proxy job finished without a result' }));
+          continue;
+        }
+        if (media.proxy.status === 'ready' && media.proxy.path === r.path) continue;
+        // Drop stale elements BEFORE the store change: setProxy synchronously re-renders the paused Program frame.
+        invalidateMediaPath(media.path);
+        invalidateMediaPath(r.path);
+        const next = nextProxy(media.proxy, {
+          type: 'jobDone',
+          jobId: job.id,
+          path: r.path,
+          width: r.width,
+          height: r.height,
+          audioStreams: r.audioStreams,
+          sourcePath: r.sourcePath,
+          currentSourcePath: media.path,
+        });
+        st.setProxy(media.id, next);
+        if (next.status !== 'ready') continue;
+        if (requeueStaleProxy(media.id)) continue;
+        if (!r.cached) toast('ok', `Proxy ready: ${media.name}`);
+      }
       break;
     }
     case 'failed':
       if (!claim(job)) return;
-      if (media.proxy.status === 'failed' && media.proxy.error === (job.error ?? 'Proxy failed')) return;
-      st.setProxy(media.id, { status: 'failed', error: job.error ?? 'Proxy failed' });
-      toast('error', `Proxy failed for ${media.name}: ${job.error ?? 'unknown error'}`);
+      for (const media of targets) {
+        const err = job.error ?? 'Proxy failed';
+        if (media.proxy.status === 'failed' && media.proxy.error === err) continue;
+        st.setProxy(media.id, nextProxy(media.proxy, { type: 'jobFailed', jobId: job.id, error: err }));
+        toast('error', `Proxy failed for ${media.name}: ${job.error ?? 'unknown error'}`);
+      }
       break;
     case 'canceled':
       if (!claim(job)) return;
-      if (media.proxy.status === 'queued' || media.proxy.status === 'running') st.setProxy(media.id, { status: 'none' });
+      for (const media of targets) {
+        const next = nextProxy(media.proxy, { type: 'jobCanceled', jobId: job.id });
+        if (next !== media.proxy) st.setProxy(media.id, next);
+      }
       break;
   }
 }
@@ -93,16 +117,26 @@ function routeSceneDetect(job: JobInfo): void {
   const st = useStore.getState();
   const media = job.mediaId ? st.project.media[job.mediaId] : undefined;
   if (!media) return;
+  const hasShots = media.detectedScenes.length > 0;
   switch (job.status) {
     case 'queued':
     case 'running':
       if (media.sceneDetectStatus !== 'running') st.setSceneDetectStatus(media.id, 'running');
+      break;
+    case 'canceling':
       break;
     case 'done': {
       if (!claim(job)) return;
       const r = (job.result ?? null) as SceneDetectResult | null;
       if (!r || !Array.isArray(r.boundaries)) {
         if (media.sceneDetectStatus !== 'failed') { st.setSceneDetectStatus(media.id, 'failed'); toast('error', `Shot detection returned no result for ${media.name}`); }
+        return;
+      }
+      const step = nextSceneDetectStatus(media.sceneDetectStatus, hasShots, {
+        type: 'succeeded', sourcePath: r.sourcePath ?? job.meta?.sourcePath, currentSourcePath: media.path,
+      });
+      if (!step.applyShots) {
+        if (step.status !== media.sceneDetectStatus) st.setSceneDetectStatus(media.id, step.status);
         return;
       }
       if (media.sceneDetectStatus === 'done' && media.detectedScenes.length > 0) return; // already applied
@@ -112,16 +146,19 @@ function routeSceneDetect(job: JobInfo): void {
       toast('ok', `${r.boundaries.length} cut${r.boundaries.length === 1 ? '' : 's'} detected in ${media.name}`);
       break;
     }
-    case 'failed':
+    case 'failed': {
       if (!claim(job)) return;
       if (media.sceneDetectStatus === 'failed') return;
       st.setSceneDetectStatus(media.id, 'failed');
       toast('error', `Shot detection failed for ${media.name}: ${job.error ?? 'unknown error'}`);
       break;
-    case 'canceled':
+    }
+    case 'canceled': {
       if (!claim(job)) return;
-      if (media.sceneDetectStatus === 'running') st.setSceneDetectStatus(media.id, media.detectedScenes.length ? 'done' : 'none');
+      const step = nextSceneDetectStatus(media.sceneDetectStatus, hasShots, { type: 'canceled' });
+      if (step.status !== media.sceneDetectStatus) st.setSceneDetectStatus(media.id, step.status);
       break;
+    }
   }
 }
 
@@ -186,8 +223,11 @@ function isOcrResult(r: unknown): r is OcrResult {
 }
 
 function routeOcr(job: JobInfo): void {
-  if (!isTerminal(job) || !claim(job)) return;
+  if (!isTerminal(job)) return;
   const st = useStore.getState();
+  // If this job belongs to another project (user switched projects while OCR ran), leave it unclaimed (#179 section 11).
+  if (job.meta?.projectId && job.meta.projectId !== st.project.id) return;
+  if (!claim(job)) return;
   const media = job.mediaId ? st.project.media[job.mediaId] : undefined;
   if (job.status === 'failed') { toast('error', `OCR failed for ${media?.name ?? 'media'} ${ocrJobLabel(job)}: ${job.error ?? 'unknown error'}`); return; }
   if (job.status === 'canceled') { toast('info', `OCR canceled (${ocrJobLabel(job)})`); return; }
@@ -218,8 +258,11 @@ function isTranscribeResult(r: unknown): r is TranscribeResult {
 }
 
 function routeTranscribe(job: JobInfo): void {
-  if (!isTerminal(job) || !claim(job)) return;
+  if (!isTerminal(job)) return;
   const st = useStore.getState();
+  // If this job belongs to another project (user switched projects while transcribing), leave it unclaimed (#179 section 11).
+  if (job.meta?.projectId && job.meta.projectId !== st.project.id) return;
+  if (!claim(job)) return;
   const media = job.mediaId ? st.project.media[job.mediaId] : undefined;
   const label = media?.name ?? 'media';
   if (job.status === 'failed') { toast('error', `Transcription of ${label} failed: ${job.error ?? 'unknown error'}`); return; }
@@ -252,7 +295,8 @@ function routeCollect(job: JobInfo): void {
   } else if (job.status === 'failed') {
     toast('error', `Collect failed: ${job.error ?? 'unknown error'}`, 10_000);
   } else {
-    toast('info', 'Collect canceled; the destination folder is marked incomplete');
+    // A queued Collect canceled before starting created no folder (#179 section 16).
+    toast('info', job.startedAt ? 'Collect canceled; the destination folder is marked incomplete' : 'Collect canceled');
   }
 }
 
@@ -277,7 +321,10 @@ export function routeJobs(jobs: JobInfo[]): void {
       else if (job.kind === 'export') routeExport(job);
       else if (job.kind === 'download') routeDownload(job);
       else if (job.kind === 'ocr') routeOcr(job);
-      else if (job.kind === 'channelProxy') routeChannelProxyJob(job);
+      else if (job.kind === 'channelProxy') {
+        // Claim terminal channelProxy jobs once so pruned entries never resurrect on subsequent snapshots (#179 section 6).
+        if (!isTerminal(job) || claim(job)) routeChannelProxyJob(job);
+      }
       else if (job.kind === 'transcribe') routeTranscribe(job);
       else if (job.kind === 'collect') routeCollect(job);
     } catch (e) {

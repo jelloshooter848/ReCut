@@ -67,8 +67,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
 
 ## Audio
 
-- **No mixer, panning or per-track meters.** You get clip gain, level and fades, track volume, mute and solo, and one
-  stereo peak meter on the Program monitor. The **Audio** workspace is only a different layout of the same panels.
+- **No mixer, panning or per-track meters.** You get clip gain, **Normalize Loudness…** (EBU R128 per-clip gain and
+  optional two-pass `loudnorm` on export), level and fades, track volume, mute and solo, and one stereo peak meter on
+  the Program monitor. The **Audio** workspace is only a different layout of the same panels.
 - **Surround:** 5.1 is pass-through or downmix only. Export can produce 5.1 AC-3 (offered when a source has ≥ 6
   channels) or downmix to stereo through FFmpeg's resampler. Per clip, Clip Inspector › Audio › **Channels** can play
   one source channel as mono or a stereo downmix with set centre and surround levels instead (Roadmap §9 quick
@@ -204,8 +205,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   100 %; well below that size fine detail can shimmer, and the Checks list warns when the scale drops under half of
   it. Keyframed opacity changes in steps of 1/1024; keyframed level is evaluated every 256 samples (5.3 ms at
   48 kHz). Clips without keyframes export exactly as before.
-- **Pre-export warnings** (Export dialog › Checks) do not cover abrupt level jumps at cuts or subtitle timing drift:
-  both need an analysis pass over the media.
+- **Pre-export warnings** (Export dialog › Checks) check free space on the output drive and temp folder for every
+  container, but do not cover abrupt level jumps at cuts or subtitle timing drift: both need an analysis pass over the
+  media.
 - **Damaged source warnings** (after the export) see only what FFmpeg reports and where a file's data ends. Damage
   that decodes without an FFmpeg message (garbled pictures, clicks) is not reported, and a file that ends less than
   half a second early is not reported either (normal files have streams that end a few frames apart). The end check
@@ -245,7 +247,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   `npm run dist` (see
   [INSTALL](INSTALL.md#bundling-ffmpeg)). ReCut works with FFmpeg 6 through 9. When FFmpeg is missing, ReCut shows a banner and import / proxies / export stop with
   an explanation. ReCut finds FFmpeg once per session, so restart it after installing.
-- The cache location can only be changed with `RECUT_CACHE_DIR` or `cacheDir` in `prefs.json`. There is no UI for it.
+- **Cache management:** **Preferences › Application** shows cache disk usage per subfolder, lets you clear the cache
+  (when no background jobs are running) and lets you pick another cache folder (`RECUT_CACHE_DIR` still overrides it).
+  There is no automatic LRU size cap yet.
 - One window and one open project at a time.
 - **No automatic updates.** ReCut can only tell you that a newer release exists (opt-in daily check, or Help › Check
   for Updates…) and open its release page; you download and install it yourself. The check needs access to
@@ -279,6 +283,8 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   dropped). Check the edit before saving over the file.
 - A file saved by a newer ReCut (or without a `formatVersion`) is refused. ReCut never opens the `.bak` in its place
   (for a file without a `formatVersion` the error names an existing `.bak`); copy it to a `.recut` name to open it.
+  Dated backups of past saves are also kept outside the project folder (**File › Open Backup…**). Local logs and
+  diagnostics stay strictly on your machine (**Help › Show Logs**, **Help › Copy Diagnostics**).
 
 ## Scale and performance
 

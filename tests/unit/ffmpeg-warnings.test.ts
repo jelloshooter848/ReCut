@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import type { MediaItem, MediaProbe } from '@shared/model';
 import {
   classifyFfmpegLine, exportSourceWarnings, ffmpegInputPaths, ffmpegProblems, FfmpegProblemCollector, MAX_PROBLEMS_PER_RUN, MAX_SOURCE_WARNINGS,
-  packetDataEnd, planSourceEndChecks, type FfmpegRunProblems, type SourceEndResult,
+  coveredSourcePaths, packetDataEnd, planSourceEndChecks, SOURCE_END_TOLERANCE_SEC, type FfmpegRunProblems, type SourceEndCheck, type SourceEndResult,
 } from '../../electron/export/ffmpegWarnings';
 
 // FFmpeg 6.1.1, a faststart MP4 cut to half its bytes, read past the cut (exit 0).
@@ -203,6 +203,22 @@ describe('packetDataEnd', () => {
   });
 });
 
+describe('coveredSourcePaths', () => {
+  const check = (path: string, stream: string, needEnd: number): SourceEndCheck =>
+    ({ path, mediaId: 'x', stream, kind: stream === 'v:0' ? 'video' : 'audio', needEnd, startTime: 0 });
+
+  it('a file is covered when every checked stream has data up to its needed end (within the tolerance)', () => {
+    const checks = [check('/m/a.mp4', 'v:0', 4), check('/m/a.mp4', 'a:0', 4), check('/m/b.mkv', 'v:0', 4), check('/m/c.mkv', 'v:0', 4)];
+    expect(coveredSourcePaths(checks, [4.96, 4 - SOURCE_END_TOLERANCE_SEC, 9, 2])).toEqual(['/m/a.mp4', '/m/b.mkv']);
+  });
+
+  it('a stream that could not be measured, or ends early, keeps its file out', () => {
+    const checks = [check('/m/a.mp4', 'v:0', 4), check('/m/a.mp4', 'a:0', 4), check('/m/b.mkv', 'a:0', 4)];
+    expect(coveredSourcePaths(checks, [4.96, null, 3.49])).toEqual([]);
+    expect(coveredSourcePaths([], [])).toEqual([]);
+  });
+});
+
 describe('exportSourceWarnings', () => {
   const run = (inputs: string[], lines: string[]): FfmpegRunProblems => ({ inputs, problems: ffmpegProblems(lines) });
   const end = (path: string, kind: 'video' | 'audio', dataEnd: number, needEnd: number): SourceEndResult =>
@@ -245,6 +261,28 @@ describe('exportSourceWarnings', () => {
       'Export finished, but "b.mkv" ends early: it has no readable data, but the export reads it up to 1:02:05.5, so that part of the output is silent. Check the file or relink it.',
     ]);
     expect(exportSourceWarnings([], [end('/m/b.mkv', 'audio', 61.25, 125)], MEDIA)[0]).toContain('stops at about 1:01.3, but the export reads it up to 2:05.0');
+  });
+
+  it('truncation messages of a file whose data covers the read range are FFmpeg reading ahead: no warning (#198)', () => {
+    // Without an input index (attributed by the demuxer name) and with one (FFmpeg 7+).
+    expect(exportSourceWarnings([run(['/m/a.mp4', '/m/b.mkv'], TRUNCATED_MKV)], [], MEDIA, ['/m/b.mkv'])).toEqual([]);
+    expect(exportSourceWarnings([run(['/m/a.mp4', '/m/b.mkv'], ['[in#1/matroska,webm @ 0x1] File ended prematurely'])], [], MEDIA, ['/m/b.mkv'])).toEqual([]);
+    // An MP4 index pointing past the end ("partial file") is the same case.
+    expect(exportSourceWarnings([run(['/m/a.mp4'], ['[mov,mp4,m4a,3gp,3g2,mj2 @ 0x1] stream 1, offset 0x7f15c: partial file'])], [], MEDIA, ['/m/a.mp4'])).toEqual([]);
+  });
+
+  it('covered files still warn about damaged data; files not covered still warn about truncation (#198)', () => {
+    expect(exportSourceWarnings([run(['/m/a.mp4', '/m/b.mkv'], [CORRUPT_MKV])], [], MEDIA, ['/m/b.mkv'])[0]).toContain('problem reading "b.mkv": 0x00 at pos 457210');
+    expect(exportSourceWarnings([run(['/m/a.mp4', '/m/b.mkv'], ['[in#1/matroska,webm @ 0x1] File ended prematurely'])], [], MEDIA, ['/m/a.mp4'])).toEqual([
+      'Export finished, but FFmpeg reported a problem reading "b.mkv": File ended prematurely. Part of the output may be silent or frozen. Check the file or relink it.',
+    ]);
+    // Two Matroska candidates, one covered: the message goes to the other one.
+    expect(exportSourceWarnings([run(['/m/b.mkv', '/m/c.mkv'], TRUNCATED_MKV.slice(0, 2))], [], MEDIA, ['/m/b.mkv'])).toEqual([
+      'Export finished, but FFmpeg reported a problem reading "c.mkv": File ended prematurely (and 2 more messages). Part of the output may be silent or frozen. Check the file or relink it.',
+    ]);
+    // A file that ends early is never treated as covered.
+    expect(exportSourceWarnings([run(['/m/c.mkv'], ['[in#0/matroska,webm @ 0x1] File ended prematurely'])], [end('/m/c.mkv', 'video', 4.999, 9)], MEDIA, ['/m/c.mkv'])[0])
+      .toContain('FFmpeg reported: File ended prematurely.');
   });
 
   it('a run without source inputs is the join of a chunked export', () => {

@@ -209,11 +209,15 @@ export function startModelInstallJob(queue: JobQueue, id: string, ctx: WhisperMo
   return job;
 }
 
-/** Delete an installed model (and any partial download). Refused while that model is downloading. */
+/** Delete an installed model (and any partial download). Refused while downloading or in use by a transcription (#179 section 16). */
 export async function removeModel(queue: JobQueue, id: string, ctx: Pick<WhisperModelContext, 'modelsDir'>): Promise<{ ok: boolean; error?: string }> {
   const model = findWhisperModel(id);
   if (!model) return { ok: false, error: `unknown Whisper model: ${JSON.stringify(id)}` };
   if (inFlightJob(queue, installs, id)) return { ok: false, error: `The ${model.name} model is downloading. Cancel the download first.` };
+  const inUse = queue.list().some(
+    (j) => j.kind === 'transcribe' && (j.status === 'queued' || j.status === 'running' || j.status === 'canceling') && j.meta?.model === id,
+  );
+  if (inUse) return { ok: false, error: `The ${model.name} model is currently in use by a transcription. Cancel or wait for it first.` };
   const file = path.join(ctx.modelsDir, model.file);
   try {
     await fsp.rm(file, { force: true });

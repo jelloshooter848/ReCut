@@ -66,7 +66,8 @@ export function SuggestScenesDialog({ mediaId, onClose }: { mediaId: ID; onClose
     setSuggestions(groups.map((g, i) => ({ shotIndices: g, name: names[i], accepted: true })));
     setOpen(null);
   };
-  useEffect(() => { if (links) regroup(groupShots(links, 1 - join)); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [links, join]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (links) regroup(groupShots(links, 1 - join)); }, [links, join]);
 
   const accepted = suggestions.filter((s) => s.accepted).length;
   const summary = useMemo(() => {

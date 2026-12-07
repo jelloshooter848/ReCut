@@ -155,10 +155,10 @@ export interface StoreActions {
   setView(seqId: ID, patch: ViewPatch): void;
   /** Run `fn`; every commit inside it becomes one undo step named `label` (#143). Nested batches join the outer one. */
   batch<T>(label: string, fn: () => T): T;
-  beginTransaction(): void;
-  updateTransient(recipe: Recipe): void;
-  endTransaction(label: string): boolean;
-  cancelTransaction(): void;
+  beginTransaction(owner?: symbol): void;
+  updateTransient(recipe: Recipe, owner?: symbol): void;
+  endTransaction(label: string, owner?: symbol): boolean;
+  cancelTransaction(owner?: symbol): void;
 
   // ---- project ----
   newProject(name?: string): void;
@@ -195,6 +195,8 @@ export interface StoreActions {
    */
   setChannelProxies(id: ID, patch: Record<string, ProxyInfo | null>): void;
   setSceneDetectStatus(id: ID, status: NonNullable<MediaItem['sceneDetectStatus']>): void;
+  /** Quiet (non-undoable, not dirty): mirror of waveform decode status (#188). */
+  setWaveformStatus(id: ID, status: NonNullable<MediaItem['waveformStatus']>): void;
   /** `nameFor` names a new shot from its range (e.g. from the transcript, #144); null keeps the default "Shot NNN". */
   setDetectedScenes(id: ID, boundaries: number[], duration: number, nameFor?: (start: number, end: number) => string | null): void;
   renameDetectedScene(mediaId: ID, sceneId: ID, name: string): void;
@@ -258,6 +260,8 @@ export interface StoreActions {
   unlinkSelected(seqId?: ID): void;
   setClipTransform(seqId: ID, clipId: ID, patch: Partial<ClipTransform>): void;
   setClipAudio(seqId: ID, clipId: ID, patch: Partial<ClipAudio>): void;
+  /** Set `audio.gain` on multiple clips in one undo step (e.g. Normalize Loudness, #190). */
+  setClipsGain(seqId: ID, gains: Record<ID, number>, label?: string): void;
   /**
    * Audio stream of audio clips (absolute ffprobe index; undefined = the media's preferred stream). One undo step;
    * a proxy that lacks the stream is marked stale (status 'none'), as updateMedia does for the preferred stream.

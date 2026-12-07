@@ -4,6 +4,8 @@
 import type { DetectedScene, ID, MediaItem, MediaProbe, SceneRecord } from '@shared/model';
 import type { FileFilter } from '@shared/ipc';
 import { uid } from '@shared/ids';
+import { nextProxy } from '@shared/proxyState';
+import { nextSceneDetectStatus } from '@shared/sceneDetectState';
 import { allTracks, clipEnd, clipSourceOut, findClip } from '@shared/timeline';
 import { secondsToFrames } from '@shared/time';
 import { mediaSpeechCues, nameFromSpeech } from '@shared/sceneNaming';
@@ -344,7 +346,13 @@ export async function cancelMediaJob(mediaId: ID, kind: 'proxy' | 'sceneDetect')
   const job = activeJobFor(useJobsStore.getState().jobs, mediaId, kind);
   if (api && job) { try { await api.cancelJob(job.id); } catch { /* ignore */ } }
   const st = useStore.getState();
-  if (kind === 'proxy') st.setProxy(mediaId, { status: 'none' }); else st.setSceneDetectStatus(mediaId, 'none');
+  const m = st.project.media[mediaId];
+  if (!m) return;
+  if (kind === 'proxy') {
+    st.setProxy(mediaId, nextProxy(m.proxy, { type: 'jobCanceled', jobId: job?.id }));
+  } else {
+    st.setSceneDetectStatus(mediaId, nextSceneDetectStatus(m.sceneDetectStatus, m.detectedScenes.length > 0, { type: 'canceled' }).status);
+  }
 }
 
 export async function detectScenes(mediaIds: ID[], threshold?: number): Promise<void> {

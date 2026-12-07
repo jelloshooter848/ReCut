@@ -7,7 +7,7 @@
  * timeline's mounted range in content coordinates (it only moves when that range does) and is redrawn for each view
  * with exactly the view's ticks, offset to the viewport's place in it.
  */
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Marker, Rational } from '@shared/model';
 import { formatSequenceTimecode } from '@shared/time';
 import { useStore } from '@/state';
@@ -135,8 +135,31 @@ export function Ruler(p: RulerProps) {
     p.onScrubStart?.();
     useStore.getState().setView(p.seqId, { playhead: frameAt(e.clientX, e) });
   };
+  const cancelDrag = () => {
+    const d = drag.current; if (!d) return;
+    drag.current = null;
+    if (d.kind === 'scrub') p.onScrubEnd?.();
+    setMarkerLive(null);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !drag.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDrag();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      if (drag.current?.kind === 'scrub') p.onScrubEnd?.();
+      drag.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const onPointerMove = (e: React.PointerEvent) => {
     const d = drag.current; if (!d) return;
+    if (e.buttons === 0) { cancelDrag(); return; }
     if (d.kind === 'scrub') { useStore.getState().setView(p.seqId, { playhead: frameAt(e.clientX, e) }); return; }
     const dx = e.clientX - d.startX;
     if (!d.moved && Math.abs(dx) < 3) return;
@@ -176,7 +199,7 @@ export function Ruler(p: RulerProps) {
   return (
     <div
       ref={rootRef} className="tl-ruler" style={{ height: RULER_H }}
-      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
+      onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag}
       onContextMenu={(e) => {
         const markerEl = (e.target as HTMLElement).closest<HTMLElement>('[data-marker-id]');
         if (markerEl) { const m = p.markers.find((x) => x.id === markerEl.dataset.markerId); if (m) { p.onMarkerMenu(m, e); return; } }

@@ -56,6 +56,7 @@ export async function openSuggestScenes(mediaId: ID): Promise<void> {
   try {
     await api.startSuggestScenes({
       mediaId, name: m.name, shots: m.detectedScenes.map((x) => ({ start: x.start, end: x.end })),
+      shotKey: shotKey(m),
       videoPath: m.proxy.status === 'ready' && m.proxy.path ? m.proxy.path : m.path, duration: m.probe?.duration ?? 0, ...audio,
     });
   } catch (e) {
@@ -76,7 +77,14 @@ export function suggestJobFinished(mediaId: ID, status: 'done' | 'failed' | 'can
     if (status === 'failed') toast('error', `Suggest Scenes failed${m ? ` for ${m.name}` : ''}: ${error ?? 'unknown error'}`);
     return;
   }
-  const results = { ...s.results, [mediaId]: { shotKey: shotKey(m), hists: result.hists, audioLinks: result.audioLinks } };
+  const currentKey = shotKey(m);
+  // Discard analyses whose echoed shotKey no longer matches the media's current shots (#179 section 11).
+  if (result.shotKey && result.shotKey !== currentKey) {
+    useSuggestStore.setState({ waiting, open: s.open === mediaId ? null : s.open });
+    toast('warn', `Shots in ${m.name} changed while analyzing; run Suggest Scenes again.`);
+    return;
+  }
+  const results = { ...s.results, [mediaId]: { shotKey: result.shotKey ?? currentKey, hists: result.hists, audioLinks: result.audioLinks } };
   if (wanted && (s.open === null || s.open === mediaId)) useSuggestStore.setState({ results, waiting, open: mediaId });
   else {
     useSuggestStore.setState({ results, waiting });

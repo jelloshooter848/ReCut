@@ -68,7 +68,8 @@ Footage: *Tears of Steel* and *Sintel* © Blender Foundation, [CC BY 3.0](https:
 - **Series / season / franchise organisation.** On import, ReCut reads `S01E03`, `1x03` or `Season 1 Episode 3` and
   routes files into TV › Series › Season bins. Movies go to the Movies bin. You can also set collection / franchise
   identity.
-- **Scene detection** (FFmpeg scene filter, adjustable threshold) with merge, split and tag of detected scenes.
+- **Shot detection and scene suggestions** (adaptive FFmpeg shot detector with plain sensitivity presets, transcript-based
+  shot naming, merge/split/tag shots, and **Suggest Scenes…**).
 - **Transcript search across a franchise.** Import SRT / WebVTT (sidecars next to a video are picked up
   automatically) or extract embedded text subtitles. Search by project, series, season, franchise, collection, source
   or timeline, with regex and whole-word options. Click a hit to load it in the Source monitor at that line.
@@ -95,11 +96,12 @@ Footage: *Tears of Steel* and *Sintel* © Blender Foundation, [CC BY 3.0](https:
   ripples and speed changes. They export as SRT / VTT or can be burned in.
 
 ### Media
-- **Proxies.** Media that Chromium cannot decode (HEVC, AC-3, DTS, MPEG-TS, ...) gets a 540p H.264 proxy
-  automatically. It carries every audio stream, so the preview plays each clip's selected stream, as the export does.
-  Proxies are used only for preview: export always reads the originals. Still images in PNG, JPEG, WebP, GIF and BMP
-  are drawn directly; every other still FFmpeg decodes (TIFF, TGA, EXR, PSD, JPEG XL, AVIF, HEIC, ...) is previewed
-  from a PNG made on import.
+- **Proxies.** Media that Chromium cannot decode on this machine (AC-3, DTS, MPEG-TS, and HEVC where no hardware
+  decoder is available, ...) gets a 540p H.264 proxy automatically; HEVC plays directly on machines that decode it
+  (such as macOS and Windows with HEVC support). Proxies carry every audio stream, so the preview plays each clip's
+  selected stream, as the export does. Proxies are used only for preview: export always reads the originals. Still
+  images in PNG, JPEG, WebP, GIF and BMP are drawn directly; every other still FFmpeg decodes (TIFF, TGA, EXR, PSD,
+  JPEG XL, AVIF, HEIC, ...) is previewed from a PNG made on import.
 - **Relink.** Offline detection, a folder search that matches by name + size, and per-file Locate.
 - **5.1.** 5.1 sources can be exported as 5.1 AC-3, or as a stereo downmix. Per clip you can play one source channel
   as mono or a downmix with your own centre and surround levels, and **Extract Centre Channel (Dialogue)** puts the
@@ -111,8 +113,12 @@ Footage: *Tears of Steel* and *Sintel* © Blender Foundation, [CC BY 3.0](https:
   long timelines. Exports are frame-exact.
 - **Collect Project.** Copies the project and the media it uses into one folder, verified, so it moves to another
   drive or machine intact. Moved or renamed media keep their thumbnails, proxies, waveforms and OCR results.
-- Autosave, crash recovery, atomic saves with a `.bak` copy, and a JSON project format (`.recut`). Every release opens
-  projects saved by earlier releases from 0.3.0 on (they are kept as test fixtures and opened on every build).
+- **Loudness normalization.** Measure selected clips with EBU R128 (**Normalize Loudness…**) and set clip gain in one
+  undo step, or turn on two-pass `loudnorm` in the Export dialog.
+- Autosave with backoff warnings, crash recovery, atomic saves with `.bak` and dated backups outside the project folder
+  (**File › Open Backup…**), local rotating logs (**Help › Show Logs** / **Copy Diagnostics**), cache size & cleanup in
+  Preferences, and a JSON project format (`.recut`). Every release opens projects saved by earlier releases from 0.3.0
+  on (they are kept as test fixtures and opened on every build).
 - An optional update notice (off until you agree; it never downloads or installs anything by itself).
 
 ## Screenshots

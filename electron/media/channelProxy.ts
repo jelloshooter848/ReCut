@@ -133,7 +133,7 @@ export async function startChannelProxyJob(queue: JobQueue, req: ChannelProxyReq
   const key = channelProxyKey(req.stream, req.selection);
   const outputPath = channelProxyOutputPath(await cacheKeyForPath(req.path), key);
   const existing = inFlightJob(queue, inFlightChannelProxies, outputPath);
-  if (existing) return existing;
+  if (existing) return queue.attachMedia(existing.id, req.mediaId) ?? existing;
   const job = queue.add<ChannelProxyResult>({
     kind: 'channelProxy',
     title: `Preview audio · ${channelSelectionLabel(req.selection)} · ${path.basename(req.path)} #${req.stream}`,
