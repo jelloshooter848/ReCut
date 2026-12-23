@@ -7,7 +7,7 @@ import { addTransition as tlAddTransition, allTracks, clipEnd, findClip, removeT
 import { activeSequence, useStore } from '@/state';
 import type { StoreState } from '@/state';
 import { Button, NumberField, Select } from '@/components/ui';
-import { Range, Row, Section, Value, finish, framesLabel, tc, transient } from './primitives';
+import { Range, Row, Section, Value, abortTransient, finish, framesLabel, tc, transient } from './primitives';
 import { TRANSITION_LABEL } from './ClipInspector';
 
 const VIDEO_TYPES: { value: TransitionType; label: string }[] = [
@@ -62,7 +62,8 @@ export function TransitionInspector({ seqId, fps, id }: { seqId: ID; fps: Ration
         <Row label="Duration" prop="transition-duration" title={`1 – ${limit} frames (limited by the shorter clip)`}>
           <NumberField value={tr.duration} min={1} max={limit} unit="fr" title="Drag to scrub · click to type"
             onChange={(v) => transient((d) => { const seq = d.sequences[seqId]; if (!seq) return; const t = allTracks(seq).find((x) => x.id === track.id); const x = t?.transitions.find((y) => y.id === tr.id); if (x) x.duration = Math.max(1, Math.min(limit, Math.round(v))); })}
-            onCommit={() => finish('Transition duration')} />
+            onCommit={() => finish('Transition duration')}
+            onAbort={abortTransient} />
           <Value dim>{tc(tr.duration, fps)}</Value>
         </Row>
         <Row label="Alignment"><Value dim>Centered on cut</Value></Row>

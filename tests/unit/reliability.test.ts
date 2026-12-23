@@ -123,6 +123,13 @@ describe('reliability (#180, #183, #189)', () => {
       expect(keptIds.has('w2a')).toBe(true);
       expect(keptIds.has('w2b')).toBe(false);
       expect(keep.length + remove.length).toBe(entries.length);
+
+      // Cap eviction: when more backups survive age-thinning than maxPerProject, the oldest are evicted.
+      const manyDays = Array.from({ length: 12 }, (_, i) => ({ id: `day-${i}`, savedAt: now - (i + 2) * day }));
+      const capped = selectBackupsToKeep(manyDays, now, { maxPerProject: 5 });
+      expect(capped.keep).toHaveLength(5);
+      expect(capped.remove).toHaveLength(7);
+      expect(capped.keep.map((e) => e.id)).toEqual(['day-0', 'day-1', 'day-2', 'day-3', 'day-4']);
     });
 
     it('writes dated backups outside the project folder and lists newest first', async () => {

@@ -79,6 +79,11 @@ reset to its empty template once per stable release: the final release-prep PR r
   and lets you pick a different cache folder ([#182](https://github.com/jelloshooter848/ReCut/issues/182)).
 - **Export › Checks** now checks free disk space on the output drive and temp folder for every container up front, and
   disk-full failures in exports and proxies report a plain-language message ([#186](https://github.com/jelloshooter848/ReCut/issues/186)).
+- **Go to Next / Previous Marker** commands (**Shift+M** / **Ctrl+Shift+M**, rebindable in Help › Keyboard Shortcuts)
+  jump the timeline playhead between markers, including continuity notes
+  ([#99](https://github.com/jelloshooter848/ReCut/issues/99)).
+- Importing a video now also auto-attaches matching sidecar subtitles (`.srt` / `.vtt`) from a `subs/` or `Subs/`
+  folder beside the video ([#98](https://github.com/jelloshooter848/ReCut/issues/98)).
 
 ### Changed
 
@@ -113,6 +118,8 @@ reset to its empty template once per stable release: the final release-prep PR r
   demand via IPC), and finished jobs are capped at 100 ([#187](https://github.com/jelloshooter848/ReCut/issues/187)).
 - **Waveforms** run under a bounded, cancellable concurrency limit (2), remember unreadable files for the session, and
   report real status in the Media Inspector ([#188](https://github.com/jelloshooter848/ReCut/issues/188)).
+- **Collect Project** now reports a plain-language 4 GB / FAT32 file-size limit error (suggesting another destination
+  or exFAT / NTFS) when a copy fails with `EFBIG` ([#97](https://github.com/jelloshooter848/ReCut/issues/97)).
 
 ### Fixed
 
@@ -169,6 +176,8 @@ reset to its empty template once per stable release: the final release-prep PR r
   ([#194](https://github.com/jelloshooter848/ReCut/issues/194)).
 - Export no longer sometimes warns that a cut-short source "may be silent or frozen" when the export only uses a part
   of it before the cut ([#198](https://github.com/jelloshooter848/ReCut/issues/198)).
+- The Inspector's **Frame rate** row now uses `FPS_LOCKED_REASON` only when the timeline has clips and tells you the
+  rate can still change while the timeline is empty ([#96](https://github.com/jelloshooter848/ReCut/issues/96)).
 
 ### Known issues
 
@@ -499,3 +508,9 @@ Test on a `dev` build (`npm run dev` on `dev`). Tick an item when it behaves as 
 ### #198 No false warning for a cut-short source used before its cut
 
 - [ ] Cut an MKV to half its size (for example with `head -c`), put only its first few seconds (ending about half a second before the cut) on the timeline and export a few times → never a "may be silent or frozen" warning for it; a clip that runs past the cut still warns that the file ends early.
+
+### #96, #97, #98, #99 Inspector frame rate tooltip, FAT32 collect error, `subs/` sidecars, Next/Prev Marker
+
+- [ ] Create an empty timeline and hover **Frame rate** in the Inspector → tooltip says the frame rate can change while the timeline has no clips; add a clip and hover again → tooltip says frame rate is fixed once a timeline has clips (`#96`).
+- [ ] Put a matching `.srt` file in a `subs/` (or `Subs/`) folder beside a video and import the video → the subtitle track attaches automatically and is never duplicated (`#98`).
+- [ ] Add several markers (including a continuity note) on a timeline and press **Shift+M** / **Ctrl+Shift+M** → playhead jumps strictly forward / backward between markers and does nothing in the Source monitor (`#99`).

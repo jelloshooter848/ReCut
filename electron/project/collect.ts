@@ -50,6 +50,8 @@ export const COLLECT_SPACE_MARGIN = 64 * 1024 * 1024;
 const IGNORABLE = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const isFileTooLargeError = (e: unknown): boolean =>
+  typeof e === 'object' && e !== null && (e as NodeJS.ErrnoException).code === 'EFBIG';
 
 /** Stream copy with a byte counter; the file is created exclusively (`wx`) and synced before it resolves. */
 export const streamCopy: CollectCopyFn = async (src, dest, { signal, onBytes }) => {
@@ -212,6 +214,12 @@ export async function runCollect(prep: PreparedCollect, ctx: JobRunContext, deps
         });
       } catch (err) {
         if (ctx.signal.aborted) throw canceledError();
+        if (isFileTooLargeError(err)) {
+          throw new Error(
+            `copying ${e.source} failed: the destination drive cannot hold files of 4 GB or more (for example, a FAT32-formatted drive). `
+            + 'Choose another destination or a drive formatted as exFAT or NTFS',
+          );
+        }
         throw new Error(`copying ${e.source} failed: ${errText(err)}`);
       }
       if (ctx.signal.aborted) throw canceledError();

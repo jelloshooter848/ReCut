@@ -13,7 +13,7 @@ import { createMediaItem, createSequence } from '../../shared/project';
 import { allTracks, clipEnd, sequenceDuration } from '../../shared/timeline';
 import type { JobInfo, MediaItem, MediaProbe, Sequence } from '../../shared/model';
 import { registerTransport, setActiveTransport, type Transport } from '../../src/app/transport';
-import { runCommand, getCommand } from '../../src/keyboard/shortcuts';
+import { runCommand, getCommand, getKeys } from '../../src/keyboard/shortcuts';
 import { COMMAND_IDS } from '../../src/keyboard/commandIds';
 import {
   registerEditingCommands, getClipboard, setClipboard, setTimelineViewportWidth, zoomToFitValue, EXTRA_COMMAND_IDS, ZOOM_MAX, topmostClipAt,
@@ -173,6 +173,59 @@ describe('transport routing', () => {
       S().setSourceTime(12);
       runCommand(COMMAND_IDS.prevEdit);
       expect(t.calls.at(-1)).toBe(`seek:${10 * 24}`);
+    } finally { off(); }
+  });
+
+  it('prev/next marker jump strictly before/after the playhead in program context and do nothing in source (#99)', () => {
+    expect(getKeys(COMMAND_IDS.nextMarker)).toEqual(['Shift+M']);
+    expect(getKeys(COMMAND_IDS.prevMarker)).toEqual(['Ctrl+Shift+M']);
+    expect(getCommand(COMMAND_IDS.nextMarker)?.category).toBe('Marks & Markers');
+    expect(getCommand(COMMAND_IDS.prevMarker)?.category).toBe('Marks & Markers');
+
+    // Empty markers list: playhead does not move.
+    S().setView(seqId, { playhead: 25 });
+    runCommand(COMMAND_IDS.nextMarker);
+    expect(seq().view.playhead).toBe(25);
+    runCommand(COMMAND_IDS.prevMarker);
+    expect(seq().view.playhead).toBe(25);
+
+    S().addMarker(seqId, { time: 10, name: 'Act 1' });
+    S().addMarker(seqId, { time: 40, name: 'Continuity', kind: 'continuity' });
+    S().addMarker(seqId, { time: 80, name: 'Act 2' });
+
+    // Start before all markers: prev does nothing, next jumps to first (10).
+    S().setView(seqId, { playhead: 5 });
+    runCommand(COMMAND_IDS.prevMarker);
+    expect(seq().view.playhead).toBe(5);
+    runCommand(COMMAND_IDS.nextMarker);
+    expect(seq().view.playhead).toBe(10);
+
+    // Exactly on a marker (10): skipped in both directions; next lands on continuity marker (40).
+    runCommand(COMMAND_IDS.prevMarker);
+    expect(seq().view.playhead).toBe(10);
+    runCommand(COMMAND_IDS.nextMarker);
+    expect(seq().view.playhead).toBe(40);
+    runCommand(COMMAND_IDS.nextMarker);
+    expect(seq().view.playhead).toBe(80);
+
+    // At or past last marker: next does nothing, prev jumps strictly before.
+    runCommand(COMMAND_IDS.nextMarker);
+    expect(seq().view.playhead).toBe(80);
+    runCommand(COMMAND_IDS.prevMarker);
+    expect(seq().view.playhead).toBe(40);
+    runCommand(COMMAND_IDS.prevMarker);
+    expect(seq().view.playhead).toBe(10);
+
+    // Source monitor context: neither command moves the source or program playhead.
+    const t = fakeTransport('source');
+    t.frame = 30;
+    const off = registerTransport(t);
+    try {
+      S().setView(seqId, { playhead: 25 });
+      runCommand(COMMAND_IDS.nextMarker);
+      runCommand(COMMAND_IDS.prevMarker);
+      expect(t.calls).toEqual([]);
+      expect(seq().view.playhead).toBe(25);
     } finally { off(); }
   });
 });

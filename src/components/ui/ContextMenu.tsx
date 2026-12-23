@@ -142,6 +142,7 @@ function MenuList({ items, x, y, depth, onClose, onCloseSub, autoHighlight }: { 
       </div>
       {sub && items[sub.index]?.submenu ? (
         <MenuList
+          key={sub.index}
           items={items[sub.index].submenu!}
           x={sub.x} y={sub.y} depth={depth + 1}
           onClose={onClose}

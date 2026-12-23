@@ -161,8 +161,18 @@ async function probeImported(list: { id: ID; category: string; auto: boolean }[]
 }
 
 const dirOf = (p: string) => { const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\')); return i > 0 ? p.slice(0, i) : p; };
+const sepOf = (p: string) => (p.lastIndexOf('\\') > p.lastIndexOf('/') ? '\\' : '/');
+const joinDir = (dir: string, child: string) => {
+  const sep = sepOf(dir);
+  return dir.endsWith(sep) ? `${dir}${child}` : `${dir}${sep}${child}`;
+};
+const isSidecarFile = (e: { name: string; isDirectory: boolean }) => !e.isDirectory && /\.(srt|vtt)$/i.test(e.name);
+const SIDECAR_SUBDIRS = new Set(['subs', 'Subs']);
 
-/** Look for `<base>.srt|vtt` / `<base>.<lang>.srt|vtt` next to each video (one listDir per folder). Returns attached paths. */
+/**
+ * Look for `<base>.srt|vtt` / `<base>.<lang>.srt|vtt` next to each video and in `<video folder>/subs/` or `Subs/`
+ * (one listDir per folder). Returns attached paths.
+ */
 async function attachSidecars(videoIds: ID[], alsoKnown: Set<string>): Promise<string[]> {
   const api = recutApi();
   if (!api || !videoIds.length) return [];
@@ -175,10 +185,29 @@ async function attachSidecars(videoIds: ID[], alsoKnown: Set<string>): Promise<s
   }
   const used: string[] = [];
   for (const [dir, ids] of byDir) {
-    let entries: { name: string; path: string; isDirectory: boolean }[] = [];
-    try { entries = (await api.listDir(dir)).filter((e) => !e.isDirectory && /\.(srt|vtt)$/i.test(e.name)); } catch { entries = []; }
-    // Subtitle paths passed in the same import call that live in this folder are candidates too.
-    for (const p of alsoKnown) if (dirOf(p) === dir && !entries.some((e) => e.path === p)) entries.push({ name: fileNameOf(p), path: p, isDirectory: false });
+    let rootEntries: { name: string; path: string; isDirectory: boolean }[] = [];
+    try { rootEntries = await api.listDir(dir); } catch { rootEntries = []; }
+    const entries = rootEntries.filter(isSidecarFile);
+    // Search actual `subs` / `Subs` subdirectories reported by `listDir(dir)`: on case-insensitive file systems
+    // (Windows, default macOS) readdir returns only the single on-disk folder name, so the same file is never listed twice;
+    // on case-sensitive file systems both are searched if both exist.
+    const subDirs = rootEntries
+      .filter((e) => e.isDirectory && SIDECAR_SUBDIRS.has(e.name))
+      .map((e) => joinDir(dir, e.name));
+    for (const subDir of subDirs) {
+      try {
+        for (const e of (await api.listDir(subDir)).filter(isSidecarFile)) {
+          if (!entries.some((x) => x.path === e.path)) entries.push(e);
+        }
+      } catch { /* missing or unreadable subs folder: skip */ }
+    }
+    // Subtitle paths passed in the same import call that live in this folder or its subs/ folder are candidates too.
+    const knownDirs = new Set([dir, ...subDirs, joinDir(dir, 'subs'), joinDir(dir, 'Subs')]);
+    for (const p of alsoKnown) {
+      if (knownDirs.has(dirOf(p)) && !entries.some((e) => e.path === p)) {
+        entries.push({ name: fileNameOf(p), path: p, isDirectory: false });
+      }
+    }
     if (!entries.length) continue;
     for (const id of ids) {
       const m = useStore.getState().project.media[id];
@@ -187,7 +216,10 @@ async function attachSidecars(videoIds: ID[], alsoKnown: Set<string>): Promise<s
       for (const e of entries) {
         const lang = sidecarLanguage(fileNameOf(m.path), e.name);
         if (lang === null || already.has(e.path)) continue;
-        try { const r = await importSubtitleFile(id, e.path, lang); if (r.trackId) used.push(e.path); } catch { /* unreadable sidecar: skip */ }
+        try {
+          const r = await importSubtitleFile(id, e.path, lang);
+          if (r.trackId) { already.add(e.path); used.push(e.path); }
+        } catch { /* unreadable sidecar: skip */ }
       }
     }
   }
@@ -345,7 +377,8 @@ function requeueProxyIfNeeded(mediaId: ID): void {
   const st = useStore.getState();
   const m = st.project.media[mediaId];
   if (!m || m.proxy.status !== 'none' || !st.project.settings.useProxies || !mediaNeedsProxyForPreview(m)) return;
-  startProxy(mediaId).catch((e) => useStore.getState().setProxy(mediaId, { status: 'failed', error: e instanceof Error ? e.message : String(e) }));
+  // startProxy already transitions the proxy state via `startFailed` on error.
+  void startProxy(mediaId).catch(() => undefined);
 }
 
 /**

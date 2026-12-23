@@ -38,6 +38,8 @@ export const COMMAND_META: Record<string, { title: string; category: string }> =
   [COMMAND_IDS.stepForward5]: { title: 'Step Forward 5 Frames', category: CAT.playback },
   [COMMAND_IDS.prevEdit]: { title: 'Go to Previous Edit Point', category: CAT.playback },
   [COMMAND_IDS.nextEdit]: { title: 'Go to Next Edit Point', category: CAT.playback },
+  [COMMAND_IDS.prevMarker]: { title: 'Go to Previous Marker', category: CAT.marks },
+  [COMMAND_IDS.nextMarker]: { title: 'Go to Next Marker', category: CAT.marks },
   [COMMAND_IDS.goToStart]: { title: 'Go to Timeline Start', category: CAT.playback },
   [COMMAND_IDS.goToEnd]: { title: 'Go to Timeline End', category: CAT.playback },
   [COMMAND_IDS.goToIn]: { title: 'Go to In Point', category: CAT.playback },

@@ -20,6 +20,7 @@ import type { ChannelProxyRequest } from '@shared/ipc';
 import { audioStreamInfo, channelPanFilter, channelProxyKey, channelSelectionLabel, channelSelectionProblem, CHANNEL_PROXY_VERSION } from '@shared/audioChannels';
 import type { JobQueue, JobRunContext } from '../jobs/jobQueue';
 import { inFlightJob, trackInFlight, type InFlight } from '../jobs/inFlight';
+import { formatDiskSpaceError, isDiskFullError } from '../fsSpace';
 import { cacheKeyForPath, cacheSubdir, fileExists, removeQuietly } from './cache';
 import { FfmpegError, ffmpegFileArg, runFfmpeg } from './ffmpeg';
 import { probeMedia } from './probe';
@@ -115,6 +116,7 @@ export async function runChannelProxy(req: ChannelProxyRequest, ctx: JobRunConte
     await run.promise;
   } catch (e) {
     await removeQuietly(outPart);
+    if (isDiskFullError(e)) throw new Error(formatDiskSpaceError(e, 'proxy'));
     throw e;
   }
   if (ctx.signal.aborted) {

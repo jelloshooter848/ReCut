@@ -303,7 +303,23 @@ export function finalizeExportOutput(partPath: string, outputPath: string, ops: 
 /** Prefix for runExport temp folders inside os.tmpdir() (distinct from test fixture temp dirs). */
 export const EXPORT_TMP_PREFIX = 'recut-export-run-';
 
-/** Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4). */
+const EXPORT_TMP_PID_RE = /^recut-export-run-(\d+)-/;
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4).
+ * Folders tagged with a live owner PID (`recut-export-run-<pid>-*`) are skipped so concurrent processes
+ * (e.g. parallel test workers or another app instance) never have their active temp files deleted.
+ */
 export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
   let removed = 0;
   let names: string[];
@@ -312,6 +328,8 @@ export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<numb
     names
       .filter((n) => n.startsWith(EXPORT_TMP_PREFIX))
       .map(async (n) => {
+        const m = EXPORT_TMP_PID_RE.exec(n);
+        if (m && isProcessAlive(Number(m[1]))) return;
         try {
           await fs.promises.rm(path.join(tmpRoot, n), { recursive: true, force: true });
           removed++;
@@ -326,7 +344,7 @@ export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<numb
  * stderr lines) or cancel (message "Export canceled").
  */
 export async function runExport(req: ExportRequest, onProgress?: ExportProgress, signal?: AbortSignal, opts: ExportRunOptions = {}): Promise<ExportRunResult> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), EXPORT_TMP_PREFIX));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `${EXPORT_TMP_PREFIX}${process.pid}-`));
   const subtitleFilePath = path.join(tmpDir, 'subtitles.srt');
   const chaptersFilePath = path.join(tmpDir, 'chapters.txt');
   /** Reserved render temps not moved onto their output yet (deleted on failure). */
@@ -416,9 +434,10 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
       written.push(part.outputPath);
     }
 
-    // Sidecar: once the video outputs have been finalized, never discard the finished video if the sidecar
-    // write fails — leave the video in place and report both the written video and the sidecar error (#179 section 5).
+    // Sidecar: once the video outputs have been finalized, never discard the finished video or fail the job if the
+    // sidecar write fails — leave the video in place and report the sidecar error as a warning (#179 section 5).
     let sidecarPath: string | undefined;
+    const sidecarWarnings: string[] = [];
     if (outputs.sidecarPath && srtContent) {
       const target = outputs.sidecarPath;
       try {
@@ -435,11 +454,11 @@ export async function runExport(req: ExportRequest, onProgress?: ExportProgress,
         sidecarTemp = null;
         sidecarPath = target;
       } catch (e) {
-        throw new Error(`Video exported to "${written[0]}", but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
+        sidecarWarnings.push(`Video exported to "${written[0]}", but could not write subtitle sidecar "${path.basename(target)}": ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     onProgress?.(1, 'Done');
-    const warnings = [...sourceWarnings, ...graphs.flatMap((g) => g.warnings)].filter((w, i, all) => all.indexOf(w) === i);
+    const warnings = [...sourceWarnings, ...graphs.flatMap((g) => g.warnings), ...sidecarWarnings].filter((w, i, all) => all.indexOf(w) === i);
     return { outputPath: written[0], outputPaths: written, durationSec: graphs[0].durationSec, warnings, sourceWarnings, sidecarPath, chunks, audioChunks };
   } finally {
     for (const part of parts) { try { fs.unlinkSync(part.path); } catch { /* nothing to clean */ } }
@@ -480,7 +499,10 @@ async function renderOutputFile(
         const o = outs[k];
         const mScript = path.join(tmpDir, `loudnorm-p1-${k}.txt`);
         const mLabel = `[a_lnm_${k}]`;
-        fs.writeFileSync(mScript, `${aGraph.filterGraph};\n${o.label}${measureFilter}${mLabel}`, 'utf8');
+        // Multi-track exports emit one output pad per track ([aout], [aout1], ...); sink the other pads so FFmpeg
+        // does not reject the filtergraph for unconnected outputs (#190).
+        const sinkExtras = outs.filter((_, j) => j !== k).map((x) => `${x.label}anullsink`);
+        fs.writeFileSync(mScript, [aGraph.filterGraph, ...sinkExtras, `${o.label}${measureFilter}${mLabel}`].join(';\n'), 'utf8');
         const mArgs = [
           '-hide_banner', '-nostdin', '-y',
           ...fileInputs(aGraph.inputArgs),

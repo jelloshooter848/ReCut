@@ -126,20 +126,46 @@ describe('#179 section 6 & 10: proxyState, de-dup mirror, relink, and sceneDetec
     expect(staleDone.status).toBe('none');
   });
 
-  it('mirrors a de-duplicated proxy job to every attached mediaId and relink clears old proxy', () => {
+  it('mirrors a de-duplicated proxy job to every attached mediaId (even at different paths) and relink clears old proxy', () => {
     const m1 = createMediaItem('/tmp/copy1.mp4', 'copy1.mp4');
     const m2 = createMediaItem('/tmp/copy2.mp4', 'copy2.mp4');
     useStore.getState().addMedia([m1, m2]);
     routeJobs([{
       id: 'jp1', kind: 'proxy', title: 'Proxy', status: 'done', progress: 1,
       mediaId: m1.id, mediaIds: [m1.id, m2.id],
-      result: { path: '/cache/shared.mp4', width: 960, height: 540 },
+      result: { path: '/cache/shared.mp4', width: 960, height: 540, sourcePath: '/tmp/copy1.mp4', sourcePaths: { [m1.id]: '/tmp/copy1.mp4', [m2.id]: '/tmp/copy2.mp4' } },
     }]);
     expect(useStore.getState().project.media[m1.id].proxy.status).toBe('ready');
     expect(useStore.getState().project.media[m2.id].proxy.status).toBe('ready');
     // Relinking m1 to a different file invalidates its proxy:
     useStore.getState().relinkMedia(m1.id, '/tmp/different.mp4');
     expect(useStore.getState().project.media[m1.id].proxy.status).toBe('none');
+  });
+
+  it('fetches omitted job results via getJobResult only when eligible for the current project (#181/#187)', async () => {
+    const m = createMediaItem('/tmp/reload.mp4', 'reload.mp4');
+    useStore.getState().addMedia([m]);
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const calls: string[] = [];
+    const getJobResult = async (id: string) => {
+      calls.push(id);
+      return { path: '/cache/reload.mp4', width: 960, height: 540, sourcePath: '/tmp/reload.mp4' };
+    };
+    (globalThis as unknown as { window: unknown }).window = { recut: { getJobResult } };
+    try {
+      routeJobs([
+        // Belongs to another project: must NOT trigger getJobResult repeatedly
+        { id: 'tr-other', kind: 'transcribe', title: 'Transcribe', status: 'done', progress: 1, mediaId: m.id, meta: { projectId: 'other-project' }, resultOmitted: true },
+        // Proxy for current project's media: fetched and applied
+        { id: 'jp-omitted', kind: 'proxy', title: 'Proxy', status: 'done', progress: 1, mediaId: m.id, resultOmitted: true },
+      ]);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toEqual(['jp-omitted']);
+      expect(useStore.getState().project.media[m.id].proxy.status).toBe('ready');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
   });
 
   it('preserves detected shots across undo of earlier edits while keeping shot edits undoable', () => {

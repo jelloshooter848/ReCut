@@ -157,8 +157,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   characters or not at all. The result is an ordinary track; check the lines you rely on. Teletext (`dvb_teletext`)
   and ARIB captions are not supported.
 - ASS/SSA styling is dropped (converted to SRT).
-- Sidecar auto-pickup looks only in the video's own folder (`name.srt`, `name.<lang>.srt`, and `.vtt`). Subtitles in
-  a separate `subs/` folder must be imported with **Import Subtitles…**.
+- Sidecar auto-pickup looks in the video's own folder and in a `subs/` or `Subs/` folder beside it (`name.srt`,
+  `name.<lang>.srt`, and `.vtt`). Subtitles stored elsewhere (for example in nested subfolders under `subs/`) must be
+  imported with **Import Subtitles…**.
 - No dedicated multi-language subtitle authoring view. Tracks are edited one at a time in the Subtitles panel.
 
 ## Export
@@ -223,7 +224,7 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
 - **macOS: two dmgs, no universal build.** Each release has an arm64 (Apple Silicon) and an x64 (Intel) dmg, each
   with its own architecture's FFmpeg and speech-to-text engine bundled, signed with a Developer ID and notarized
   ([MACOS-SIGNING](MACOS-SIGNING.md)); pick the one for your Mac ([INSTALL](INSTALL.md#macos)). Needs macOS 12 or
-  newer (the bundled FFmpeg's minimum); tested in CI on macOS 14 on Apple Silicon only. **The Intel build has never run
+  newer (the bundled FFmpeg's minimum); tested in CI on macOS 15 on Apple Silicon only. **The Intel build has never run
   on an Intel Mac:** CI runs it under Rosetta 2 on the Apple Silicon runner (Rosetta there reports no AVX, so the AVX /
   AVX2 / AVX-512 speech-to-text kernels an Intel Mac would use are built but not exercised). Intel Macs do not need
   Rosetta. Intel support may be retired after 1.0. Test builds from CI artifacts (not releases) are ad-hoc signed when
@@ -235,7 +236,7 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   2.28 or newer, so very old distributions (before Debian 10 / Ubuntu 18.10 / RHEL 8) cannot run it. Tested on Ubuntu
   22.04 only.
 - **FFmpeg is bundled only in the Windows release builds, the Linux AppImage and the macOS dmgs** (and fetched
-  by `Start ReCut.cmd`).
+  automatically by `Start ReCut.cmd` and by `npm run dev` / `npm start` via `npm run setup`).
   Elsewhere, install it yourself or drop static binaries into `resources/ffmpeg/` before `npm run package` /
   `npm run dist` (see
   [INSTALL](INSTALL.md#bundling-ffmpeg)). ReCut works with FFmpeg 6 through 9. When FFmpeg is missing, ReCut shows a banner and import / proxies / export stop with
@@ -265,7 +266,9 @@ defects. The others are features ReCut does not have yet (see [ROADMAP](ROADMAP.
   (the folder is left marked incomplete); there is no resume, so collect again into an empty folder. Media not used
   in any timeline (with **Media used in timelines only**) and offline media keep their original paths in the copy.
   Collected projects still store absolute paths (relative media roots are [roadmap §17](ROADMAP.md#17-cloud-free-collaboration)).
-  A FAT32 drive cannot hold a file over 4 GB, so collecting a large remux there fails at that file.
+  A FAT32 drive cannot hold a file of 4 GB or more, so collecting a large remux there stops at that file and tells
+  you the destination drive cannot hold files of 4 GB or more (suggesting another destination or an exFAT / NTFS
+  drive).
 - **Limits on load:** timeline positions and durations are capped at 86,400,000 frames (24 h at 1000 fps, far more
   at normal rates), clip speed at 1 %–10 000 %, nested timelines at 8 levels and at 1,000 tracks or 50,000 clips
   once flattened (the nested clips past either limit are made offline), and any value nested deeper than 64

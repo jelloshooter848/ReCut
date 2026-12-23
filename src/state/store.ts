@@ -54,6 +54,8 @@ function isPosInt(v: unknown): v is number { return Number.isSafeInteger(v) && (
 
 /** Why a sequence's frame rate cannot change (the Inspector tooltip and the Sequence Settings dialog say the same). */
 export const FPS_LOCKED_REASON = 'Frame rate is fixed once a timeline has clips (positions are frames).';
+/** Tooltip / note when a timeline has no clips and its frame rate can still be changed. */
+export const FPS_UNLOCKED_HINT = 'The frame rate can change while the timeline has no clips.';
 
 /**
  * True when the sequence holds any clip: its frame rate is then fixed, because clip positions are stored in frames

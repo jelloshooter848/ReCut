@@ -165,11 +165,15 @@ export function NormalizeLoudnessDialog() {
           startSec: Math.max(0, clip.sourceIn),
           durationSec: durationSec > 0 ? durationSec : undefined,
         });
+        if (ac.signal.aborted) {
+          void api.cancelJob(job.id).catch(() => {});
+          break;
+        }
         activeJobIdsRef.current.push(job.id);
         const final = await waitForJob(job.id, ac.signal);
         activeJobIdsRef.current = activeJobIdsRef.current.filter((id) => id !== job.id);
 
-        if (final.status === 'canceled') break;
+        if (final.status === 'canceled') { ac.abort(); break; }
         if (final.status === 'failed') { failedCount++; continue; }
         let res = final.result as LoudnessMeasureResult | undefined;
         if (!res && final.resultOmitted && api.getJobResult) {

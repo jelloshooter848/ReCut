@@ -7,9 +7,10 @@ import { sequenceDuration } from '@shared/timeline';
 import { fpsLabel } from '@shared/time';
 import { useStore } from '@/state';
 import type { StoreState } from '@/state';
+import { FPS_LOCKED_REASON, FPS_UNLOCKED_HINT } from '@/state/store';
 import { Button, IconButton, NumberField, Select, Slider, TextField } from '@/components/ui';
 import { SUBTITLE_POSITION_DEFAULT, SUBTITLE_POSITION_MAX, SUBTITLE_POSITION_MIN, SUBTITLE_POSITION_TOP } from '@shared/subtitlePosition';
-import { Row, Section, Value, dbFromLinear, finish, framesLabel, linearFromDb, pluralize, transient } from './primitives';
+import { Row, Section, Value, abortTransient, dbFromLinear, finish, framesLabel, linearFromDb, pluralize, transient } from './primitives';
 
 const SAMPLE_RATES = [{ value: '44100', label: '44.1 kHz' }, { value: '48000', label: '48 kHz' }, { value: '96000', label: '96 kHz' }];
 const CHANNELS = [{ value: '2', label: 'Stereo' }, { value: '6', label: '5.1 Surround' }];
@@ -71,16 +72,16 @@ export function SequenceInspector({ seqId }: { seqId: ID }) {
       </div>
 
       <Section id="seq-settings" title="Timeline settings">
-        <Row label="Frame rate" title="Frame rate is fixed once a timeline has clips (positions are frames)."><Value copy={fpsLabel(fps)} title={`${fps.num}/${fps.den}`}>{fpsLabel(fps)} fps</Value></Row>
+        <Row label="Frame rate" prop="frame-rate" title={stats.clips > 0 ? FPS_LOCKED_REASON : FPS_UNLOCKED_HINT}><Value copy={fpsLabel(fps)} title={`${fps.num}/${fps.den}`}>{fpsLabel(fps)} fps</Value></Row>
         <Row label="Resolution" prop="resolution">
           <Select size="sm" value={resPreset ? `${resPreset.w}x${resPreset.h}` : 'custom'}
             options={[...RES_PRESETS.map((r) => ({ value: `${r.w}x${r.h}`, label: r.label })), { value: 'custom', label: `Custom (${seq.width}×${seq.height})` }]}
             onChange={(v) => { const r = RES_PRESETS.find((x) => `${x.w}x${x.h}` === v); if (r) updateSequenceSettings(seqId, { width: r.w, height: r.h }); }} />
         </Row>
         <Row label="Frame size" prop="frame-size">
-          <NumberField value={seq.width} min={16} max={16384} unit="w" title="Width (even px)" onChange={(v) => setDim('width', v)} onCommit={() => finish('Timeline settings')} />
+          <NumberField value={seq.width} min={16} max={16384} unit="w" title="Width (even px)" onChange={(v) => setDim('width', v)} onCommit={() => finish('Timeline settings')} onAbort={abortTransient} />
           <span className="insp-axis">×</span>
-          <NumberField value={seq.height} min={16} max={16384} unit="h" title="Height (even px)" onChange={(v) => setDim('height', v)} onCommit={() => finish('Timeline settings')} />
+          <NumberField value={seq.height} min={16} max={16384} unit="h" title="Height (even px)" onChange={(v) => setDim('height', v)} onCommit={() => finish('Timeline settings')} onAbort={abortTransient} />
         </Row>
         <Row label="Sample rate" prop="sample-rate">
           <Select size="sm" value={String(seq.sampleRate)} options={SAMPLE_RATES.some((r) => r.value === String(seq.sampleRate)) ? SAMPLE_RATES : [...SAMPLE_RATES, { value: String(seq.sampleRate), label: `${seq.sampleRate} Hz` }]}
@@ -160,7 +161,8 @@ function TrackRow({ seqId, t, setTrackFlags }: { seqId: ID; t: Track; setTrackFl
           <NumberField value={Math.round(db * 10) / 10} min={-60} max={12} step={0.5} precision={1} unit="dB" defaultValue={0} title="Track volume (dB) — double-click resets"
             format={(v) => (v <= -60 ? '-∞' : `${v > 0 ? '+' : ''}${v.toFixed(1)}`)}
             onChange={(v) => transient((d) => { const q = d.sequences[seqId]; const tr = q && [...q.videoTracks, ...q.audioTracks].find((x) => x.id === t.id); if (tr) tr.volume = linearFromDb(v); })}
-            onCommit={() => finish('Track volume')} />
+            onCommit={() => finish('Track volume')}
+            onAbort={abortTransient} />
         ) : null}
         <span className="flags">
           <IconButton icon={t.muted ? VolumeX : Volume2} label={t.muted ? 'Unmute track' : 'Mute track'} size="sm" toggled={t.muted} className={t.muted ? 'danger' : ''} onClick={() => setTrackFlags(seqId, t.id, { muted: !t.muted })} />

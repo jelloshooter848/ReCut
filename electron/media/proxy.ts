@@ -34,6 +34,8 @@ export interface ProxyResult {
   audioStreams: number[];
   /** Source file path this proxy was built from (echoed so stale post-relink jobs are ignored, #179 section 6). */
   sourcePath?: string;
+  /** Per-mediaId source paths for de-duplicated proxy jobs (when two copies at different paths share one job). */
+  sourcePaths?: Record<string, string>;
 }
 
 function evenDown(n: number): number {
@@ -396,24 +398,30 @@ export async function startProxyJob(
   // De-dupe: a proxy for this output is already queued/running -> attach this mediaId and hand back that job (#179 section 6).
   const existing = inFlightJob(queue, inFlightProxies, outputPath);
   if (existing) {
+    const map = inFlightProxyPaths.get(existing.id);
+    if (map) map[req.mediaId] = req.path;
     const attached = queue.attachMedia(existing.id, req.mediaId) ?? existing;
     return { job: attached, outputPath };
   }
+  const sourcePaths: Record<string, string> = { [req.mediaId]: req.path };
   const title = outputPath.endsWith('_still.png') ? `Preview image · ${path.basename(req.path)}` : `Proxy ${req.height}p · ${path.basename(req.path)}`;
   const job = queue.add<ProxyResult>({
     kind: 'proxy',
     title,
     mediaId: req.mediaId,
-    run: async (ctx) => ({ ...(await runProxy(req, ctx)), sourcePath: req.path }),
+    run: async (ctx) => ({ ...(await runProxy(req, ctx)), sourcePath: req.path, sourcePaths: { ...sourcePaths } }),
   });
+  inFlightProxyPaths.set(job.id, sourcePaths);
   trackInFlight(queue, inFlightProxies, outputPath, job.id);
-  if (onDone) {
-    queue.waitFor(job.id).then((final) => {
+  queue.waitFor(job.id).then((final) => {
+    inFlightProxyPaths.delete(job.id);
+    if (onDone) {
       const result = final.status === 'done' ? (final.result as ProxyResult) : null;
       onDone(final, result, final.status === 'failed' ? final.error ?? 'failed' : final.status === 'canceled' ? 'canceled' : null);
-    }).catch(() => { /* unreachable: waitFor only rejects for unknown ids */ });
-  }
+    }
+  }).catch(() => { inFlightProxyPaths.delete(job.id); });
   return { job, outputPath };
 }
 
 const inFlightProxies: InFlight = new WeakMap();
+const inFlightProxyPaths = new Map<string, Record<string, string>>();

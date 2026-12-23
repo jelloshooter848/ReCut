@@ -34,6 +34,7 @@ or Timeline, whichever was clicked last), or Compare when it is focused.
 | Clear In and Out | Ctrl+Shift+X |
 | Mark Clip (In/Out around the selected clips or the clip under the playhead) | X |
 | Add Marker (on an existing marker: edit it) | M |
+| Go to Next / Previous Marker | Shift+M / Ctrl+Shift+M |
 | Match Frame (open the clip's source at this frame) | F |
 
 ## Editing

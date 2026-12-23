@@ -292,6 +292,8 @@ test('import: routing by identity, sidecar subtitles, de-dupe, missing files, pr
   fs.copyFileSync(path.join(mediaDir, 'tv/Season 01', EPISODES[0]), ep);
   fs.copyFileSync(path.join(mediaDir, 'subs/Station Eleven S01E01.srt'), path.join(scratch, 'Night Shift S02E05.srt'));
   fs.copyFileSync(path.join(mediaDir, 'subs/Station Eleven S01E02.srt'), path.join(scratch, 'Night Shift S02E05.fr.srt'));
+  fs.mkdirSync(path.join(scratch, 'subs'), { recursive: true });
+  fs.copyFileSync(path.join(mediaDir, 'subs/Station Eleven S01E03.srt'), path.join(scratch, 'subs', 'Night Shift S02E05.es.srt'));
   const film = path.join(scratch, 'Some Film (1999).mp4');
   fs.copyFileSync(path.join(mediaDir, 'movies/Galaxy Saga 1 - A New Dawn.mp4'), film);
   const score = path.join(scratch, 'score.m4a'); fs.copyFileSync(path.join(mediaDir, 'score.m4a'), score);
@@ -308,7 +310,11 @@ test('import: routing by identity, sidecar subtitles, de-dupe, missing files, pr
   const r = await page.evaluate((paths) => (window as any).__recut.actions.importMedia(paths, null), [ep, ep, film, score, card, loose, missing]);
   expect(r.added).toHaveLength(5);                         // ep (once), film, score, card, missing
   expect(r.existing).toEqual([]);
-  expect(r.sidecarsUsed.sort()).toEqual([path.join(scratch, 'Night Shift S02E05.fr.srt'), path.join(scratch, 'Night Shift S02E05.srt')]);
+  expect(r.sidecarsUsed.sort()).toEqual([
+    path.join(scratch, 'Night Shift S02E05.fr.srt'),
+    path.join(scratch, 'Night Shift S02E05.srt'),
+    path.join(scratch, 'subs', 'Night Shift S02E05.es.srt'),
+  ].sort());
   await page.waitForFunction((ids) => ids.every((id: string) => { const m = (window as any).__recut.store.getState().project.media[id]; return m && (m.probe || m.probeError); }), r.added, { timeout: 60_000 });
 
   const byPath = await page.evaluate(() => {
@@ -322,7 +328,7 @@ test('import: routing by identity, sidecar subtitles, de-dupe, missing files, pr
     }
     return out;
   });
-  expect(byPath[ep]).toMatchObject({ category: 'Episode', identity: { series: 'Night Shift', season: 2, episode: 5 }, bin: 'Season 2', parent: 'Night Shift', grand: 'bin-tv', subs: ['fr', 'und'] });
+  expect(byPath[ep]).toMatchObject({ category: 'Episode', identity: { series: 'Night Shift', season: 2, episode: 5 }, bin: 'Season 2', parent: 'Night Shift', grand: 'bin-tv', subs: ['es', 'fr', 'und'] });
   expect(byPath[film]).toMatchObject({ category: 'Movie', identity: { title: 'Some Film', year: 1999 }, binId: 'bin-movies' });
   expect(byPath[score]).toMatchObject({ category: 'Music', binId: 'bin-audio', kind: 'audio' });
   expect(byPath[card]).toMatchObject({ category: 'Other', binId: 'bin-graphics', kind: 'image' });
@@ -331,7 +337,7 @@ test('import: routing by identity, sidecar subtitles, de-dupe, missing files, pr
   expect(byPath[missing].probeError).toBeTruthy();
   await expect(page.getByTestId('offline-banner')).toBeVisible();
   let log = await toasts();
-  expect(log.some((t) => /Imported 2 subtitle files found next to the media/.test(t))).toBe(true);
+  expect(log.some((t) => /Imported 3 subtitle files found next to the media/.test(t))).toBe(true);
   expect(log.some((t) => /Import subtitles/.test(t))).toBe(true);
   // New items are selected and the panel scrolled to them.
   const sel = await page.evaluate(() => (window as any).__recut.store.getState().ui.selectedMediaIds);

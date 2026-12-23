@@ -11,6 +11,8 @@ export const COMMAND_IDS = {
   stepForward5: 'playback.stepForward5',
   prevEdit: 'playback.prevEdit',
   nextEdit: 'playback.nextEdit',
+  prevMarker: 'playback.prevMarker',
+  nextMarker: 'playback.nextMarker',
   goToStart: 'playback.goToStart',
   goToEnd: 'playback.goToEnd',
   goToIn: 'playback.goToIn',

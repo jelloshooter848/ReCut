@@ -37,10 +37,19 @@ import { isWhisperDownload, resumeTranscribe, useWhisperUi, whisperDownloadName 
 import { whisperLanguage, whisperModel, whisperTrackName, type TranscribeResult } from '@shared/whisper';
 import type { CollectResult } from '@shared/collect';
 
-interface ProxyResultLike { path: string; width?: number; height?: number; cached?: boolean; audioStreams?: number[]; sourcePath?: string }
+interface ProxyResultLike {
+  path: string;
+  width?: number;
+  height?: number;
+  cached?: boolean;
+  audioStreams?: number[];
+  sourcePath?: string;
+  sourcePaths?: Record<string, string>;
+}
 interface ExportResultLike { outputPath?: string; sidecarPath?: string; warnings?: string[]; sourceWarnings?: string[] }
 
 const handled = new Set<string>();
+const fetchingResult = new Set<string>();
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 const isTerminal = (j: JobInfo) => j.status === 'done' || j.status === 'failed' || j.status === 'canceled';
 
@@ -84,7 +93,7 @@ function routeProxy(job: JobInfo): void {
           width: r.width,
           height: r.height,
           audioStreams: r.audioStreams,
-          sourcePath: r.sourcePath,
+          sourcePath: r.sourcePaths?.[media.id] ?? r.sourcePath,
           currentSourcePath: media.path,
         });
         st.setProxy(media.id, next);
@@ -310,23 +319,67 @@ function routeSuggestScenes(job: JobInfo): void {
 /** Reveal an exported file in the OS file manager (for UI that renders export results). */
 export function revealExport(path: string): void { void window.recut?.showItemInFolder?.(path).catch(() => { /* ignore */ }); }
 
+function routeSingleJob(job: JobInfo): void {
+  if (job.kind === 'proxy') routeProxy(job);
+  else if (job.kind === 'sceneDetect') routeSceneDetect(job);
+  else if (job.kind === 'suggestScenes') routeSuggestScenes(job);
+  else if (job.kind === 'export') routeExport(job);
+  else if (job.kind === 'download') routeDownload(job);
+  else if (job.kind === 'ocr') routeOcr(job);
+  else if (job.kind === 'channelProxy') {
+    // Claim terminal channelProxy jobs once so pruned entries never resurrect on subsequent snapshots (#179 section 6).
+    if (!isTerminal(job) || claim(job)) routeChannelProxyJob(job);
+  }
+  else if (job.kind === 'transcribe') routeTranscribe(job);
+  else if (job.kind === 'collect') routeCollect(job);
+}
+
+/** True only when the active project will actually consume and claim this omitted finished job's payload. */
+function canRouteOmittedResult(job: JobInfo): boolean {
+  const st = useStore.getState();
+  switch (job.kind) {
+    case 'ocr':
+    case 'transcribe':
+      return !(job.meta?.projectId && job.meta.projectId !== st.project.id);
+    case 'proxy': {
+      const ids = job.mediaIds?.length ? job.mediaIds : job.mediaId ? [job.mediaId] : [];
+      return ids.some((id) => !!st.project.media[id]);
+    }
+    case 'sceneDetect':
+      return !!(job.mediaId && st.project.media[job.mediaId]);
+    case 'suggestScenes':
+      return !!job.mediaId;
+    case 'export':
+    case 'collect':
+    case 'channelProxy':
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Apply a job list to the store (exported for tests). */
 export function routeJobs(jobs: JobInfo[]): void {
   useStore.getState().setJobs(jobs);
+  const getJobResult = typeof window !== 'undefined' ? window.recut?.getJobResult : undefined;
   for (const job of jobs) {
     try {
-      if (job.kind === 'proxy') routeProxy(job);
-      else if (job.kind === 'sceneDetect') routeSceneDetect(job);
-      else if (job.kind === 'suggestScenes') routeSuggestScenes(job);
-      else if (job.kind === 'export') routeExport(job);
-      else if (job.kind === 'download') routeDownload(job);
-      else if (job.kind === 'ocr') routeOcr(job);
-      else if (job.kind === 'channelProxy') {
-        // Claim terminal channelProxy jobs once so pruned entries never resurrect on subsequent snapshots (#179 section 6).
-        if (!isTerminal(job) || claim(job)) routeChannelProxyJob(job);
+      // If a finished job arrived via a slim snapshot (e.g. after renderer reload #181/#187) with its
+      // payload omitted, fetch the full result on demand only when eligible for the current project.
+      if (job.status === 'done' && job.result === undefined && job.resultOmitted && !handled.has(job.id) && getJobResult) {
+        if (!canRouteOmittedResult(job)) continue;
+        if (!fetchingResult.has(job.id)) {
+          fetchingResult.add(job.id);
+          void getJobResult(job.id).then((res) => {
+            fetchingResult.delete(job.id);
+            if (!handled.has(job.id)) routeSingleJob({ ...job, result: res, resultOmitted: false });
+          }).catch(() => {
+            fetchingResult.delete(job.id);
+          });
+        }
+        continue;
       }
-      else if (job.kind === 'transcribe') routeTranscribe(job);
-      else if (job.kind === 'collect') routeCollect(job);
+      routeSingleJob(job);
     } catch (e) {
       console.error('[jobsRouter] failed to route job', job.id, e);
     }
@@ -335,10 +388,7 @@ export function routeJobs(jobs: JobInfo[]): void {
   if (handled.size > 1000) { const alive = new Set(jobs.map((j) => j.id)); for (const id of handled) if (!alive.has(id)) handled.delete(id); }
 }
 
-/** Mark terminal jobs as already handled (e.g. after loading a project whose media reflects them). */
-export function markJobsHandled(jobs: JobInfo[]): void { for (const j of jobs) if (isTerminal(j)) handled.add(j.id); }
-
-export function resetJobsRouter(): void { handled.clear(); }
+export function resetJobsRouter(): void { handled.clear(); fetchingResult.clear(); }
 
 let unsubscribe: (() => void) | null = null;
 
