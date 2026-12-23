@@ -517,8 +517,9 @@ Saga Fan Cut/
   original paths. Paths stay absolute, so after moving the collected folder itself use **Relink › Search folder…**.
 - Your open project and the original files are not changed. **Open collected project** (when it finishes) opens
   the copy.
-- If the collect fails (a full disk, an unreadable file) or you cancel it, the folder keeps what was copied, has no
-  project file, and holds `COLLECT-INCOMPLETE.txt` saying why. Delete the folder and collect again.
+- If the collect fails (a full disk, a FAT32 drive that cannot hold files of 4 GB or more, or an unreadable file) or
+  you cancel it, the folder keeps what was copied, has no project file, and holds `COLLECT-INCOMPLETE.txt` saying why.
+  Delete the folder and collect again.
 - The copied media keep their thumbnails, waveforms and proxies on this computer: the cache recognises them.
 
 ## 15. Export

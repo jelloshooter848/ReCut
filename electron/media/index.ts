@@ -248,7 +248,7 @@ export const mediaHandlers: MediaHandlers = {
   },
 
   async listJobs(): Promise<JobInfo[]> {
-    return jobQueue.broadcastSnapshot();
+    return jobQueue.listSlim();
   },
 
   async getJobResult(id: ID): Promise<unknown> {

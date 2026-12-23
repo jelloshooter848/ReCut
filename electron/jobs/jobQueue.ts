@@ -161,6 +161,22 @@ export class JobQueue {
     });
   }
 
+  /**
+   * Non-mutating slim list for `jobs:list` (#187): omits `result` for jobs already delivered in an
+   * earlier broadcast without flipping `resultDelivered` on undelivered jobs.
+   */
+  listSlim(): JobInfo[] {
+    return this.order.map((id) => {
+      const j = this.jobs.get(id)!;
+      if (isTerminal(j.info.status) && j.info.result !== undefined && j.resultDelivered) {
+        const { result: _omitted, ...rest } = j.info;
+        void _omitted;
+        return { ...rest, resultOmitted: true };
+      }
+      return { ...j.info };
+    });
+  }
+
   /** Fetch a retained finished job's full result on demand (#187). */
   getResult(id: ID): unknown {
     return this.jobs.get(id)?.info.result;

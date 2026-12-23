@@ -183,9 +183,51 @@ describe('Normalize Loudness (#190)', () => {
         // Target -16 LUFS: should land within ~1.5 LU of -16 LUFS
         expect(measuredOut.integratedLufs).toBeGreaterThan(-17.8);
         expect(measuredOut.integratedLufs).toBeLessThan(-14.2);
+
+        // Multi-track MKV export with two-pass loudnorm (sinks unused output pads in pass 1, #190)
+        const mkvSeq: Sequence = createSequence('MKV Loudness', { num: 24, den: 1 }, 320, 180);
+        const a1 = mkvSeq.audioTracks[0];
+        const a2 = { ...a1, id: 'a2', name: 'A2', clips: [] as typeof a1.clips, transitions: [] };
+        mkvSeq.audioTracks.push(a2);
+        a1.clips.push(makeClip({ mediaId: 'm1', kind: 'audio', name: 'q1.wav', duration: 48, sourceIn: 0 }, 0));
+        a2.clips.push(makeClip({ mediaId: 'm1', kind: 'audio', name: 'q2.wav', duration: 48, sourceIn: 0 }, 0));
+        const mkvExp = await runExport({
+          sequence: mkvSeq,
+          media,
+          settings: {
+            outputDir: outDir,
+            fileName: 'multi-track.mkv',
+            container: 'mkv',
+            width: 320,
+            height: 180,
+            fps: { num: 24, den: 1 },
+            videoCodec: 'libx264',
+            qualityMode: 'crf',
+            crf: 28,
+            videoBitrateKbps: 1000,
+            preset: 'ultrafast',
+            audioCodec: 'aac',
+            audioBitrateKbps: 128,
+            audioChannels: 2,
+            sampleRate: 48000,
+            rangeMode: 'entire',
+            burnSubtitles: false,
+            exportSubtitleSidecar: false,
+            useProxies: false,
+            normalizeLoudness: true,
+            loudnessTargetLufs: -16,
+            audioOutputs: [
+              { sources: [a1.id], layout: 'stereo', codec: 'aac', bitrateKbps: 128, language: 'eng', title: 'Track 1' },
+              { sources: [a2.id], layout: 'stereo', codec: 'aac', bitrateKbps: 128, language: 'fra', title: 'Track 2' },
+            ],
+          },
+        });
+        expect(mkvExp.outputPath).toBe(path.join(outDir, 'multi-track.mkv'));
+        const mkvProbe = await probeMedia(mkvExp.outputPath);
+        expect(mkvProbe.audio).toHaveLength(2);
       } finally {
         await fsp.rm(root, { recursive: true, force: true });
       }
-    }, 30_000);
+    }, 60_000);
   });
 });

@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { TextField } from '@/components/ui/TextField';
 import { Select } from '@/components/ui/Select';
 import { NumberField } from '@/components/ui/NumberField';
-import { FPS_LOCKED_REASON, sequenceHasClips, useStore } from '@/state/store';
+import { FPS_LOCKED_REASON, FPS_UNLOCKED_HINT, sequenceHasClips, useStore } from '@/state/store';
 import { activeSequence } from '@/state/selectors';
 import { createSequence } from '@shared/project';
 import { FPS_PRESETS, MAX_FPS, MIN_FPS, fpsEquals, fpsLabel, isValidFps } from '@shared/time';
@@ -170,7 +170,7 @@ export function NewSequenceDialog() {
           <Select value={String(form.sampleRate)} options={SAMPLE_RATES} onChange={(v) => setForm((f) => ({ ...f, sampleRate: Number(v) }))} />
           <Select value={String(form.channels)} options={CHANNELS} onChange={(v) => setForm((f) => ({ ...f, channels: Number(v) }))} />
         </>)}
-        {editSeq ? <div className="text-faint text-sm" data-testid="sequence-dialog-fps-note">{fpsLocked ? FPS_LOCKED_REASON : 'The frame rate can change while the timeline has no clips.'} Timebase: {fpsLabel(form.fps)} fps.</div> : null}
+        {editSeq ? <div className="text-faint text-sm" data-testid="sequence-dialog-fps-note">{fpsLocked ? FPS_LOCKED_REASON : FPS_UNLOCKED_HINT} Timebase: {fpsLabel(form.fps)} fps.</div> : null}
       </form>
     </Dialog>
   );

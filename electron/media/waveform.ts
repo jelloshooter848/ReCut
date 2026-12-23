@@ -31,6 +31,7 @@ export const WAVEFORM_CONCURRENCY = 2;
 interface WaveQueueItem {
   run: (signal: AbortSignal) => Promise<void>;
   cancel: () => void;
+  externalSignal?: AbortSignal;
 }
 let waveRunning = 0;
 const wavePending: WaveQueueItem[] = [];
@@ -48,6 +49,7 @@ function scheduleWaveform<T>(fn: (signal: AbortSignal) => Promise<T>, externalSi
         }
       },
       cancel: () => reject(new Error('waveform canceled')),
+      externalSignal,
     };
     const onExternalAbort = () => {
       const idx = wavePending.indexOf(item);
@@ -58,20 +60,24 @@ function scheduleWaveform<T>(fn: (signal: AbortSignal) => Promise<T>, externalSi
     };
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     wavePending.push(item);
-    pumpWaveforms(externalSignal);
+    pumpWaveforms();
   });
 }
 
-function pumpWaveforms(externalSignal?: AbortSignal): void {
+function pumpWaveforms(): void {
   while (waveRunning < WAVEFORM_CONCURRENCY && wavePending.length > 0) {
     const next = wavePending.shift()!;
+    if (next.externalSignal?.aborted) {
+      next.cancel();
+      continue;
+    }
     waveRunning++;
     const ac = new AbortController();
     waveActiveControllers.add(ac);
     const forwardAbort = () => ac.abort();
-    externalSignal?.addEventListener('abort', forwardAbort, { once: true });
+    next.externalSignal?.addEventListener('abort', forwardAbort, { once: true });
     void next.run(ac.signal).finally(() => {
-      externalSignal?.removeEventListener('abort', forwardAbort);
+      next.externalSignal?.removeEventListener('abort', forwardAbort);
       waveActiveControllers.delete(ac);
       waveRunning--;
       pumpWaveforms();

@@ -575,7 +575,8 @@ function TransitionRow({ seqId, fps, tr, edge, limit }: { seqId: ID; fps: Ration
       </div>
       <NumberField value={tr.duration} min={1} max={Math.max(1, limit)} unit="fr" title="Duration (frames)"
         onChange={(v) => transient((d) => { const seq = d.sequences[seqId]; if (!seq) return; for (const t of [...seq.videoTracks, ...seq.audioTracks]) { const x = t.transitions.find((y) => y.id === tr.id); if (x) x.duration = Math.max(1, Math.round(v)); } })}
-        onCommit={() => finish('Transition duration')} />
+        onCommit={() => finish('Transition duration')}
+        onAbort={abortTransient} />
       <IconButton icon={X} label="Remove transition" size="sm" onClick={() => removeTransition(seqId, tr.id)} />
     </div>
   );

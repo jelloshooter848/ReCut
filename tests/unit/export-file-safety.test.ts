@@ -203,6 +203,22 @@ describe('A2 export never replaces or consumes a file it did not create', () => 
     expect(err?.message).toContain(kept[0]);
     expect(isMp4(path.join(d, kept[0]))).toBe(true);
   }, 30000);
+
+  it('a sidecar .srt created during render (no overwrite) stops before moving the video output (#179)', async () => {
+    const d = sub('a2-sidecar-race');
+    const sidecar = path.join(d, 'edit.srt');
+    // A file appears at the sidecar path while ffmpeg is rendering (after up-front checks pass).
+    await expect(
+      runExport(
+        request(d, { fileName: 'edit.mp4', exportSubtitleSidecar: true }),
+        undefined,
+        undefined,
+        { onSpawn: () => { fs.writeFileSync(sidecar, SRT); } },
+      ),
+    ).rejects.toThrow(/already exists/);
+    expect(fs.existsSync(path.join(d, 'edit.mp4'))).toBe(false);
+    expect(fs.readFileSync(sidecar, 'utf8')).toBe(SRT);
+  }, 30000);
 });
 
 // -------------------------------------------------------------------------------------------------

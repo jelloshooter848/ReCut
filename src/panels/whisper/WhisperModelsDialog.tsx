@@ -31,8 +31,8 @@ function joinPath(dir: string, name: string): string {
   return dir.endsWith(sep) ? dir + name : dir + sep + name;
 }
 
-function ModelRow({ model, job, selected, onSelect, busy, setBusy }: {
-  model: WhisperModelState; job: JobInfo | undefined; selected: boolean; onSelect(): void; busy: boolean; setBusy(v: boolean): void;
+function ModelRow({ model, job, inUse, selected, onSelect, busy, setBusy }: {
+  model: WhisperModelState; job: JobInfo | undefined; inUse: boolean; selected: boolean; onSelect(): void; busy: boolean; setBusy(v: boolean): void;
 }) {
   const refresh = useWhisperStatus((s) => s.refresh);
   const api = recutApi();
@@ -82,7 +82,7 @@ function ModelRow({ model, job, selected, onSelect, busy, setBusy }: {
         ) : state === 'installed' ? (
           <>
             <span className="text-ok text-sm row gap-4"><Check size={12} /> Installed</span>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void remove(); }}>Remove</Button>
+            <Button size="sm" variant="ghost" disabled={busy || inUse} title={inUse ? 'In use by an active transcription' : undefined} onClick={() => { void remove(); }}>Remove</Button>
           </>
         ) : state === 'partial' ? (
           <>
@@ -188,7 +188,16 @@ export function WhisperModelsDialog() {
           {!api ? <div className="text-dim text-sm wm-empty">Transcription models are available in the desktop app.</div>
             : models === null ? <div className="text-dim text-sm wm-empty">{loadError ? `Could not read the model list: ${loadError}` : 'Loading…'}</div>
               : models.map((m) => (
-                <ModelRow key={m.id} model={m} job={jobFor(m)} selected={m.id === selected} onSelect={() => setSelected(m.id)} busy={busy} setBusy={setBusy} />
+                <ModelRow
+                  key={m.id}
+                  model={m}
+                  job={jobFor(m)}
+                  inUse={jobs.some((j) => j.kind === 'transcribe' && isJobActive(j) && j.meta?.model === m.id)}
+                  selected={m.id === selected}
+                  onSelect={() => setSelected(m.id)}
+                  busy={busy}
+                  setBusy={setBusy}
+                />
               ))}
         </div>
         <p className="text-faint text-sm wm-note">

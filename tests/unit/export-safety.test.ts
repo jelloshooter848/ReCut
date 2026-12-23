@@ -256,7 +256,12 @@ describe('export never overwrites project source assets', () => {
       }
       return realWrite(p, data, o);
     }) as typeof fs.writeFileSync);
-    await expect(runExport(req)).rejects.toThrow(/ENOSPC/);
+    // Once the video output is finalized on disk, a sidecar write failure is reported as a warning in the
+    // result rather than failing the job (#179 section 5), leaving the previous .srt untouched and no temp behind.
+    const res = await runExport(req);
+    expect(res.outputPath).toBe(path.join(outDir, 'edit.mp4'));
+    expect(res.sidecarPath).toBeUndefined();
+    expect(res.warnings.some((w) => /could not write subtitle sidecar/i.test(w) && /ENOSPC/.test(w))).toBe(true);
     expect(fs.readFileSync(sidecar, 'utf8')).toBe('stale sidecar from a previous export');
     expect(fs.readdirSync(outDir).sort()).toEqual(['edit.mp4', 'edit.srt']);
   }, 30000);

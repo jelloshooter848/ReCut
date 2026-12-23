@@ -35,6 +35,8 @@ export const DEFAULT_BINDINGS: Record<string, string[]> = {
   [COMMAND_IDS.stepForward5]: ['Shift+ArrowRight'],
   [COMMAND_IDS.prevEdit]: ['ArrowUp'],
   [COMMAND_IDS.nextEdit]: ['ArrowDown'],
+  [COMMAND_IDS.prevMarker]: ['Ctrl+Shift+M'],
+  [COMMAND_IDS.nextMarker]: ['Shift+M'],
   [COMMAND_IDS.goToStart]: ['Home'],
   [COMMAND_IDS.goToEnd]: ['End'],
   [COMMAND_IDS.goToIn]: ['Shift+I'],

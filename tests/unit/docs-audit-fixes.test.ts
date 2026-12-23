@@ -7,6 +7,8 @@
  *  3. Help › About says every release build bundles a GPL FFmpeg, not only the Windows builds.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
+import React, { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 // The command layer touches `window` (toasts, layout store). Provide a bare window; each test installs its own bridge.
 vi.hoisted(() => {
@@ -19,7 +21,8 @@ import type { FileFilter, OpenFilesOptions } from '../../shared/ipc';
 import type { MediaItem, Rational, Sequence } from '../../shared/model';
 import { createMediaItem, createSequence } from '../../shared/project';
 import { makeClip } from '../../shared/timeline';
-import { FPS_LOCKED_REASON, resetStore, sequenceHasClips, useStore } from '../../src/state/store';
+import { FPS_LOCKED_REASON, FPS_UNLOCKED_HINT, resetStore, sequenceHasClips, useStore } from '../../src/state/store';
+import { SequenceInspector } from '../../src/panels/inspector/SequenceInspector';
 import { IMPORT_FILTERS, SUBTITLE_FILTERS, importViaDialog } from '../../src/panels/project/actions';
 import { ABOUT_LICENCE_TEXT, EXTRA_COMMAND_IDS, registerEditingCommands } from '../../src/app/commands';
 import { registerShellCommands } from '../../src/keyboard/commands';
@@ -123,6 +126,27 @@ describe('the frame rate of a sequence with clips is fixed', () => {
     addClip();
     expect(sequenceFpsLock(seq())).toBe(FPS_LOCKED_REASON);
     expect(FPS_LOCKED_REASON).toBe('Frame rate is fixed once a timeline has clips (positions are frames).');
+  });
+
+  it('SequenceInspector Frame rate row uses FPS_LOCKED_REASON only when the timeline has clips (#96)', () => {
+    // Zustand v5's server snapshot reads getInitialState(); forward to getSnapshot so renderToStaticMarkup sees store edits.
+    const spy = vi.spyOn(React, 'useSyncExternalStore').mockImplementation((_sub, getSnapshot) => getSnapshot());
+    try {
+      const frameRateTitle = (): string | null => {
+        const html = renderToStaticMarkup(createElement(SequenceInspector, { seqId }));
+        const m = html.match(/<div[^>]*data-prop="frame-rate"[^>]*>/);
+        if (!m) return null;
+        const t = m[0].match(/title="([^"]*)"/);
+        return t ? t[1] : null;
+      };
+
+      expect(frameRateTitle()).toBe(FPS_UNLOCKED_HINT);
+      expect(frameRateTitle()).not.toBe(FPS_LOCKED_REASON);
+      addClip();
+      expect(frameRateTitle()).toBe(FPS_LOCKED_REASON);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

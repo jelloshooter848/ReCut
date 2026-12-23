@@ -269,6 +269,22 @@ function goToEditPoint(dir: -1 | 1): void {
   if (target !== cur) t.seekFrame(target);
 }
 
+/** Jump to the next or previous timeline marker (including continuity notes); no-op in the Source monitor. */
+function goToMarker(dir: -1 | 1): void {
+  if (!isProgramContext()) return;
+  const seq = seqNow();
+  const t = transport();
+  if (!seq || !t || !seq.markers.length) return;
+  const cur = t.currentFrame();
+  let target: number | undefined;
+  if (dir > 0) {
+    for (const m of seq.markers) if (m.time > cur && (target === undefined || m.time < target)) target = m.time;
+  } else {
+    for (const m of seq.markers) if (m.time < cur && (target === undefined || m.time > target)) target = m.time;
+  }
+  if (target !== undefined) t.seekFrame(target);
+}
+
 // ------------------------------------------------------------------
 // Clipboard (shared with the Timeline panel: src/app/clipboard.ts)
 // ------------------------------------------------------------------
@@ -406,6 +422,8 @@ export function buildEditingCommands(): CommandInput[] {
     cmd(C.goToEnd, T((t) => t.goToEnd())),
     cmd(C.prevEdit, () => goToEditPoint(-1)),
     cmd(C.nextEdit, () => goToEditPoint(1)),
+    cmd(C.prevMarker, () => goToMarker(-1)),
+    cmd(C.nextMarker, () => goToMarker(1)),
     cmd(C.goToIn, T((t) => t.goToIn())),
     cmd(C.goToOut, T((t) => t.goToOut())),
     cmd(X.playInToOut, T((t) => { if (t.playInToOut) t.playInToOut(); else { t.goToIn(); t.play(); } })),

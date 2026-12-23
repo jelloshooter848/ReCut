@@ -8,6 +8,7 @@ import { freeSpaceChecks } from '../../src/panels/export/settings';
 import { JobQueue } from '../../electron/jobs/jobQueue';
 import { WaveformCache } from '../../src/playback/thumbnails';
 import { useStore } from '../../src/state/store';
+import { useJobsStore } from '../../src/app/jobsStore';
 
 describe('storage, export space, slim job snapshots, waveforms (#182, #186, #187, #188)', () => {
   describe('cache stats and clear (#182)', () => {
@@ -136,6 +137,36 @@ describe('storage, export space, slim job snapshots, waveforms (#182, #186, #187
         await q.waitFor(j.id);
       }
       expect(q.list().length).toBeLessThanOrEqual(5);
+    });
+
+    it('listSlim is non-mutating and jobsStore preserves export/collect display summaries across slim snapshots', async () => {
+      const q = new JobQueue({ throttleMs: 0 });
+      const exp = q.add({
+        kind: 'export',
+        title: 'Export Movie',
+        run: async () => ({ outputPath: '/out/a.mp4', outputPaths: ['/out/a.mp4'], sidecarPath: '/out/a.srt', warnings: ['short handle'] }),
+      });
+      await q.waitFor(exp.id);
+      // listSlim before first broadcast must NOT flip resultDelivered
+      expect(q.listSlim().find((j) => j.id === exp.id)?.result).toBeDefined();
+      expect(q.broadcastSnapshot().find((j) => j.id === exp.id)?.result).toBeDefined();
+      // Subsequent listSlim and broadcastSnapshot omit the payload
+      expect(q.listSlim().find((j) => j.id === exp.id)?.resultOmitted).toBe(true);
+
+      const collectRes = { folder: '/dest/Proj', projectFile: '/dest/Proj/Proj.recut', files: 3, bytes: 1024, missing: [] };
+      useJobsStore.getState().setJobs([
+        { id: 'e1', kind: 'export', title: 'Export', status: 'done', progress: 1, result: { outputPath: '/out/a.mp4', outputPaths: ['/out/a.mp4'], sidecarPath: '/out/a.srt', warnings: ['w1'] } },
+        { id: 'c1', kind: 'collect', title: 'Collect', status: 'done', progress: 1, result: collectRes },
+      ]);
+      // Next slim snapshot omits result on both
+      useJobsStore.getState().setJobs([
+        { id: 'e1', kind: 'export', title: 'Export', status: 'done', progress: 1, resultOmitted: true },
+        { id: 'c1', kind: 'collect', title: 'Collect', status: 'done', progress: 1, resultOmitted: true },
+      ]);
+      const storedExport = useJobsStore.getState().jobs.find((j) => j.id === 'e1')?.result as { sidecarPath?: string; warnings?: string[] };
+      const storedCollect = useJobsStore.getState().jobs.find((j) => j.id === 'c1')?.result;
+      expect(storedExport).toMatchObject({ outputPath: '/out/a.mp4', sidecarPath: '/out/a.srt', warnings: ['w1'] });
+      expect(storedCollect).toEqual(collectRes);
     });
   });
 

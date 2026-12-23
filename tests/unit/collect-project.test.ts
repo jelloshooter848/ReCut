@@ -261,6 +261,36 @@ describe('Collect Project', () => {
     expect(Math.floor(fs.statSync(disc2).mtimeMs)).toBe(MTIME.getTime());
   });
 
+  it('EFBIG (>4 GB file on FAT32) reports a clear file-size limit message and marks the folder incomplete (#97)', async () => {
+    const dest = path.join(tmp, 'fat32-limit');
+    fs.mkdirSync(dest);
+    let calls = 0;
+    const failing: CollectDeps['copyFile'] = async (from, to, o) => {
+      if (++calls === 1) return streamCopy(from, to, o);
+      await fsp.writeFile(to, Buffer.alloc(1000), { flag: 'wx' });
+      o.onBytes(1000);
+      throw Object.assign(new Error('EFBIG: file too large, write'), { code: 'EFBIG' });
+    };
+    const { job } = await collect(dest, { copyFile: failing });
+    expect(job.status).toBe('failed');
+    expect(job.error).toContain(disc2);
+    expect(job.error).toMatch(/4 GB or more/i);
+    expect(job.error).toMatch(/FAT32/i);
+    expect(job.error).toMatch(/exFAT or NTFS/i);
+    expect(job.error).toMatch(/incomplete/);
+    expect(job.error).not.toMatch(/EFBIG/);
+    const folder = path.join(dest, 'Galaxy Saga_ Fan Cut');
+    const left = fs.readdirSync(folder, { recursive: true }).map(String);
+    expect(left).toContain(COLLECT_INCOMPLETE_MARKER);
+    expect(left.some((f) => f.endsWith('.part'))).toBe(false);
+    expect(left.some((f) => f.endsWith('.recut'))).toBe(false);
+    const markerBody = fs.readFileSync(path.join(folder, COLLECT_INCOMPLETE_MARKER), 'utf8');
+    expect(markerBody).toMatch(/4 GB or more/i);
+    expect(markerBody).toMatch(/FAT32/i);
+    expect(fs.statSync(disc1).size).toBeGreaterThan(1000);
+    expect(Math.floor(fs.statSync(disc2).mtimeMs)).toBe(MTIME.getTime());
+  });
+
   it('a copy that does not match the original (fingerprint) fails verification', async () => {
     const dest = path.join(tmp, 'bad-copy');
     const { job } = await collect(dest, {

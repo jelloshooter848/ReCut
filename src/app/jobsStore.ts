@@ -14,14 +14,15 @@ export const useJobsStore = create<JobsState>()((set) => ({
   jobs: [],
   setJobs: (jobs) => set((prev) => {
     // When a slim snapshot omits `result` for an already-delivered finished job (#187), keep only tiny
-    // display metadata (like export outputPath for the Jobs tab Reveal button) instead of large payloads.
+    // display metadata (export/collect completion summaries for the Done views & Reveal button) instead of large payloads.
     if (!jobs.some((j) => j.resultOmitted && j.result === undefined)) return { jobs };
     const prevById = new Map(prev.jobs.map((j) => [j.id, j]));
     const merged = jobs.map((j) => {
       if (!j.resultOmitted || j.result !== undefined) return j;
-      if (j.kind !== 'export') return j;
-      const old = prevById.get(j.id)?.result as { outputPath?: string } | undefined;
-      return old?.outputPath ? { ...j, result: { outputPath: old.outputPath } } : j;
+      const prevRes = prevById.get(j.id)?.result;
+      if (!prevRes || typeof prevRes !== 'object') return j;
+      if (j.kind === 'export' || j.kind === 'collect') return { ...j, result: prevRes };
+      return j;
     });
     return { jobs: merged };
   }),

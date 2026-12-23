@@ -338,7 +338,8 @@ export async function generateProxy(mediaId: ID): Promise<void> {
   const m = useStore.getState().project.media[mediaId];
   if (!m || m.offline) return;
   if (m.kind !== 'video' && m.kind !== 'audio') { toast('info', 'Proxies are only generated for video and audio'); return; }
-  try { await startProxy(mediaId); } catch (e) { useStore.getState().setProxy(mediaId, { status: 'failed', error: String(e) }); toast('error', `Proxy failed to start: ${e instanceof Error ? e.message : String(e)}`); }
+  // startProxy already transitions the proxy state via `startFailed` (preserving `prior` on a failed Regenerate).
+  try { await startProxy(mediaId); } catch (e) { toast('error', `Proxy failed to start: ${e instanceof Error ? e.message : String(e)}`); }
 }
 
 export async function cancelMediaJob(mediaId: ID, kind: 'proxy' | 'sceneDetect'): Promise<void> {

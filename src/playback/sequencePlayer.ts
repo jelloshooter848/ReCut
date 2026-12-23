@@ -462,6 +462,8 @@ export class SequencePlayer {
   setPlayMode(mode: PlayMode): void {
     this.playMode = mode;
     if (mode.kind === 'loop') {
+      // Loop In→Out plays forward: normalize any negative JKL rate (#179 section 12).
+      if (this.rate <= 0) this.rate = 1;
       this.loop = { inF: mode.inF, outF: mode.outF };
     } else if (mode.kind === 'once') {
       // Play In→Out always plays forward: normalize any negative JKL rate (#179 section 12).
