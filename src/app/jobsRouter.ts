@@ -334,6 +334,30 @@ function routeSingleJob(job: JobInfo): void {
   else if (job.kind === 'collect') routeCollect(job);
 }
 
+/** True only when the active project will actually consume and claim this omitted finished job's payload. */
+function canRouteOmittedResult(job: JobInfo): boolean {
+  const st = useStore.getState();
+  switch (job.kind) {
+    case 'ocr':
+    case 'transcribe':
+      return !(job.meta?.projectId && job.meta.projectId !== st.project.id);
+    case 'proxy': {
+      const ids = job.mediaIds?.length ? job.mediaIds : job.mediaId ? [job.mediaId] : [];
+      return ids.some((id) => !!st.project.media[id]);
+    }
+    case 'sceneDetect':
+      return !!(job.mediaId && st.project.media[job.mediaId]);
+    case 'suggestScenes':
+      return !!job.mediaId;
+    case 'export':
+    case 'collect':
+    case 'channelProxy':
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Apply a job list to the store (exported for tests). */
 export function routeJobs(jobs: JobInfo[]): void {
   useStore.getState().setJobs(jobs);
@@ -341,8 +365,9 @@ export function routeJobs(jobs: JobInfo[]): void {
   for (const job of jobs) {
     try {
       // If a finished job arrived via a slim snapshot (e.g. after renderer reload #181/#187) with its
-      // payload omitted, fetch the full result on demand before claiming it.
+      // payload omitted, fetch the full result on demand only when eligible for the current project.
       if (job.status === 'done' && job.result === undefined && job.resultOmitted && !handled.has(job.id) && getJobResult) {
+        if (!canRouteOmittedResult(job)) continue;
         if (!fetchingResult.has(job.id)) {
           fetchingResult.add(job.id);
           void getJobResult(job.id).then((res) => {

@@ -318,7 +318,7 @@ function isProcessAlive(pid: number): boolean {
 /**
  * Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4).
  * Folders tagged with a live owner PID (`recut-export-run-<pid>-*`) are skipped so concurrent processes
- * (e.g. parallel test workers or another ReCut instance) never have their active temp files deleted.
+ * (e.g. parallel test workers or another app instance) never have their active temp files deleted.
  */
 export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
   let removed = 0;

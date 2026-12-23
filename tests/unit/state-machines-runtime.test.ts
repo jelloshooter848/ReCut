@@ -142,18 +142,25 @@ describe('#179 section 6 & 10: proxyState, de-dup mirror, relink, and sceneDetec
     expect(useStore.getState().project.media[m1.id].proxy.status).toBe('none');
   });
 
-  it('fetches omitted job results via getJobResult when routing a slim finished job (#181/#187)', async () => {
+  it('fetches omitted job results via getJobResult only when eligible for the current project (#181/#187)', async () => {
     const m = createMediaItem('/tmp/reload.mp4', 'reload.mp4');
     useStore.getState().addMedia([m]);
     const prevWindow = (globalThis as unknown as { window?: unknown }).window;
-    const getJobResult = async () => ({ path: '/cache/reload.mp4', width: 960, height: 540, sourcePath: '/tmp/reload.mp4' });
+    const calls: string[] = [];
+    const getJobResult = async (id: string) => {
+      calls.push(id);
+      return { path: '/cache/reload.mp4', width: 960, height: 540, sourcePath: '/tmp/reload.mp4' };
+    };
     (globalThis as unknown as { window: unknown }).window = { recut: { getJobResult } };
     try {
-      routeJobs([{
-        id: 'jp-omitted', kind: 'proxy', title: 'Proxy', status: 'done', progress: 1,
-        mediaId: m.id, resultOmitted: true,
-      }]);
+      routeJobs([
+        // Belongs to another project: must NOT trigger getJobResult repeatedly
+        { id: 'tr-other', kind: 'transcribe', title: 'Transcribe', status: 'done', progress: 1, mediaId: m.id, meta: { projectId: 'other-project' }, resultOmitted: true },
+        // Proxy for current project's media: fetched and applied
+        { id: 'jp-omitted', kind: 'proxy', title: 'Proxy', status: 'done', progress: 1, mediaId: m.id, resultOmitted: true },
+      ]);
       await new Promise((r) => setTimeout(r, 10));
+      expect(calls).toEqual(['jp-omitted']);
       expect(useStore.getState().project.media[m.id].proxy.status).toBe('ready');
     } finally {
       if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
