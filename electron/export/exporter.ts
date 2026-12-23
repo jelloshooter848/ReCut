@@ -303,7 +303,23 @@ export function finalizeExportOutput(partPath: string, outputPath: string, ops: 
 /** Prefix for runExport temp folders inside os.tmpdir() (distinct from test fixture temp dirs). */
 export const EXPORT_TMP_PREFIX = 'recut-export-run-';
 
-/** Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4). */
+const EXPORT_TMP_PID_RE = /^recut-export-run-(\d+)-/;
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * Remove leftover `recut-export-run-*` temp folders left behind by a crash or forced quit (#179 section 4).
+ * Folders tagged with a live owner PID (`recut-export-run-<pid>-*`) are skipped so concurrent processes
+ * (e.g. parallel test workers or another ReCut instance) never have their active temp files deleted.
+ */
 export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<number> {
   let removed = 0;
   let names: string[];
@@ -312,6 +328,8 @@ export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<numb
     names
       .filter((n) => n.startsWith(EXPORT_TMP_PREFIX))
       .map(async (n) => {
+        const m = EXPORT_TMP_PID_RE.exec(n);
+        if (m && isProcessAlive(Number(m[1]))) return;
         try {
           await fs.promises.rm(path.join(tmpRoot, n), { recursive: true, force: true });
           removed++;
@@ -326,7 +344,7 @@ export async function sweepStaleExportTemps(tmpRoot = os.tmpdir()): Promise<numb
  * stderr lines) or cancel (message "Export canceled").
  */
 export async function runExport(req: ExportRequest, onProgress?: ExportProgress, signal?: AbortSignal, opts: ExportRunOptions = {}): Promise<ExportRunResult> {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), EXPORT_TMP_PREFIX));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `${EXPORT_TMP_PREFIX}${process.pid}-`));
   const subtitleFilePath = path.join(tmpDir, 'subtitles.srt');
   const chaptersFilePath = path.join(tmpDir, 'chapters.txt');
   /** Reserved render temps not moved onto their output yet (deleted on failure). */

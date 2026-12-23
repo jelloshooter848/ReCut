@@ -15,7 +15,7 @@ import { createMediaItem, createProject, createSequence } from '@shared/project'
 import { makeClip } from '@shared/timeline';
 import { adaptFfmpegArgs, ffmpegMajorVersionSync } from '../../electron/media/ffmpeg';
 import { buildRenderGraph, exportOutputPath } from '../../electron/export/renderGraph';
-import { finalizeExportOutput, runExport, startExportJob, type ExportJobQueue, type ExportJobSpec } from '../../electron/export/exporter';
+import { EXPORT_TMP_PREFIX, finalizeExportOutput, runExport, startExportJob, sweepStaleExportTemps, type ExportJobQueue, type ExportJobSpec } from '../../electron/export/exporter';
 import { buildExportRequest } from '../../src/panels/export/request';
 import { validateExportSettings } from '../../src/panels/export/settings';
 
@@ -219,6 +219,21 @@ describe('A2 export never replaces or consumes a file it did not create', () => 
     expect(fs.existsSync(path.join(d, 'edit.mp4'))).toBe(false);
     expect(fs.readFileSync(sidecar, 'utf8')).toBe(SRT);
   }, 30000);
+
+  it('sweepStaleExportTemps removes crashed/legacy folders but spares folders owned by a live PID (#179)', async () => {
+    const tmpRoot = sub('a2-sweep');
+    const liveDir = path.join(tmpRoot, `${EXPORT_TMP_PREFIX}${process.pid}-active`);
+    const deadDir = path.join(tmpRoot, `${EXPORT_TMP_PREFIX}99999999-crashed`);
+    const legacyDir = path.join(tmpRoot, `${EXPORT_TMP_PREFIX}old123`);
+    const unrelatedDir = path.join(tmpRoot, 'something-else');
+    for (const d of [liveDir, deadDir, legacyDir, unrelatedDir]) fs.mkdirSync(d, { recursive: true });
+    const removed = await sweepStaleExportTemps(tmpRoot);
+    expect(removed).toBe(2);
+    expect(fs.existsSync(liveDir)).toBe(true);
+    expect(fs.existsSync(unrelatedDir)).toBe(true);
+    expect(fs.existsSync(deadDir)).toBe(false);
+    expect(fs.existsSync(legacyDir)).toBe(false);
+  });
 });
 
 // -------------------------------------------------------------------------------------------------
